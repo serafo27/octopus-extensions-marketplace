@@ -1,0 +1,19 @@
+{
+  "author": "Serafino D'Angelillo",
+  "version": "1.0.0",
+  "name": "Code Review",
+  "description": "Review open GitLab merge requests: browse diffs like GitLab, keep side notes on lines, and ask Claude for explanations or suggested changes.",
+  "icon": "git-pull-request",
+  "stage": "beta",
+  "sdk": 1,
+  "permissions": {
+    "claude": true,
+    "docs": false,
+    "http": [
+      "https://gitlab.lastminute.com/"
+    ],
+    "shared": [],
+    "tasks": false,
+    "terminals": false
+  }
+}

@@ -24,6 +24,9 @@
     },
     {
       "path": "extensions/companion-app"
+    },
+    {
+      "path": "extensions/code-review"
     }
   ],
   "name": "octopus-extensions"
