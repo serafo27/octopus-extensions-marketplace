@@ -1,6 +1,6 @@
 {
   "author": "Serafino D'Angelillo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "Code Review",
   "description": "Review open GitLab merge requests: browse diffs like GitLab, keep side notes on lines, and ask Claude for explanations or suggested changes.",
   "icon": "git-pull-request",

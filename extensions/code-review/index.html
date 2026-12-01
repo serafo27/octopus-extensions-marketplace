@@ -25,7 +25,14 @@
             <button data-scope="mine">Mine</button>
           </div>
           <div id="glproject" class="glproject"></div>
-          <div class="filter-wrap"><input id="mr-filter" type="search" placeholder="Filter merge requests" /></div>
+          <div class="filter-wrap">
+            <input id="mr-filter" type="search" placeholder="Filter merge requests" />
+            <select id="mr-sort" title="Sort merge requests">
+              <option value="updated">Updated</option>
+              <option value="created">Created</option>
+              <option value="title">Title</option>
+            </select>
+          </div>
           <div id="mrs"></div>
         </div>
         <!-- An open merge request: its summary and files, as on Octopus's Review page -->

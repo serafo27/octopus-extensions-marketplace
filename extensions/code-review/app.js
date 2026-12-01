@@ -31,6 +31,9 @@ const I = {
   gear: `<svg viewBox="0 0 16 16" width="14" height="14"><path fill="currentColor" fill-rule="evenodd" clip-rule="evenodd" d="M9.1 4.4L8.6 2H7.4l-.5 2.4-.7.3-2-1.3-.9.8 1.3 2-.2.7-2.4.5v1.2l2.4.5.3.8-1.3 2 .8.8 2-1.3.8.3.4 2.3h1.2l.5-2.4.8-.3 2 1.3.8-.8-1.3-2 .3-.8 2.3-.4V7.4l-2.4-.5-.3-.8 1.3-2-.8-.8-2 1.3-.7-.2zM9.4 1l.5 2.4L12 2.1l2 2-1.4 2.1 2.4.4v2.8l-2.4.5L14 12l-2 2-2.1-1.4-.5 2.4H6.6l-.5-2.4L4 13.9l-2-2 1.4-2.1L1 9.4V6.6l2.4-.5L2.1 4l2-2 2.1 1.4.4-2.4h2.8zm.6 7c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zM8 9c.6 0 1-.4 1-1s-.4-1-1-1-1 .4-1 1 .4 1 1 1z"/></svg>`,
   type: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M1.5 12.5L5 3.5h1l3.5 9M2.7 9.5h5.6"/><path d="M11.2 7.6c.4-.5 1-.8 1.7-.8 1 0 1.6.6 1.6 1.6v4.1M14.5 10c-2.3-.1-3.5.4-3.5 1.4 0 .7.5 1.2 1.3 1.2 1.1 0 2.2-.8 2.2-2.2"/></svg>`,
   wrap: `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12M2 7.5h9.5a2 2 0 0 1 0 4H8M9.5 9.8L7.8 11.5l1.7 1.7M2 11.5h3"/></svg>`,
+  list: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg>`,
+  tree: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5h4M4 2.5v9.5h3M4 7h3M9 7h4.5M9 12h4.5"/></svg>`,
+  warn: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2L14.2 13H1.8z"/><path d="M8 6.5v3M8 11.2v.01" stroke-linecap="round"/></svg>`,
   notes: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg>`,
 };
 
@@ -38,7 +41,7 @@ const DEFAULTS = {
   url: "https://gitlab.lastminute.com", token: "", model: "sonnet", fullFile: true,
   // the editor
   editorTheme: "auto", fontSize: 12.5, lineHeight: "normal", fontFamily: "", tabSize: 4,
-  view: "unified", wrap: false, syntax: true, wordDiff: true, showGitlab: true, collapseViewed: true,
+  view: "unified", fileTree: false, wrap: false, syntax: true, wordDiff: true, showGitlab: true, collapseViewed: true,
 };
 const LINE_HEIGHTS = { compact: 1.45, normal: 1.6, relaxed: 1.85 };
 
@@ -228,6 +231,11 @@ const S = {
   compose: null, // { mode: "note" | "ask" | "suggest" | "mr" } the composer at the top of the notes
   activeThread: null,
   collapsed: new Set(),
+  treeClosed: new Set(), // folders closed in the file tree
+  mrExtra: new Map(), // "pid:iid:updated_at" → { pipeline, approved, required } for the list
+  mrSort: "updated",
+  botsOpen: false,
+
   drafts: {},
   composer: "",
   reviewing: false,
@@ -254,7 +262,7 @@ async function connect() {
 
 function saveUi() {
   return octopus.storage.set("ui", {
-    octoId: S.octoId, scope: S.scope, tab: S.tab, sideOpen: S.sideOpen,
+    octoId: S.octoId, scope: S.scope, tab: S.tab, sideOpen: S.sideOpen, mrSort: S.mrSort, botsOpen: S.botsOpen,
     mr: S.mr?.detail ? { pid: S.mr.pid, iid: S.mr.iid } : null,
     scrollTop: $("#diffs")?.scrollTop || 0,
   });
@@ -349,22 +357,162 @@ function renderGlProject(searching) {
   run();
 }
 
+/* ---- the merge request list: conventional-commit titles split, bots grouped at the bottom */
+
+const isBot = (m) => /bot\b|renovate|dependabot|\[bot\]/i.test(`${m.author?.username || ""} ${m.author?.name || ""}`);
+
+// "fix(deps)!: update x" → { type: "fix", scope: "deps", text: "update x" }
+function parseTitle(title) {
+  const t = String(title || "").replace(/^(draft:|\[draft\]|wip:)\s*/i, "");
+  const m = t.match(/^([a-z]+)(?:\(([^)]*)\))?!?:\s*(.+)$/i);
+  return m ? { type: m[1].toLowerCase(), scope: m[2] || "", text: m[3] } : { type: "", scope: "", text: t };
+}
+
+// "update dependency org.mapstruct:mapstruct to v1.6.3" → { name: "mapstruct", version: "v1.6.3" }
+function parseDep(text) {
+  const m = text.match(/^update(?: dependency)?\s+(\S+)(?:.*?\bto\s+(\S+))?/i);
+  if (!m) return null;
+  const full = m[1];
+  const name = full.split(/[:/]/).filter(Boolean).pop() || full;
+  return { name, full, version: m[2] || "" };
+}
+
+const initials = (name) => String(name || "?").split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("") || "?";
+const PIPE_TONE = { success: "ok", failed: "bad", canceled: "bad", running: "run", pending: "run", created: "run", preparing: "run", waiting_for_resource: "run", manual: "idle", skipped: "idle" };
+
+// Pipeline and approvals aren't in GitLab's list: fetched for the rows that come into view, a few at a time.
+const extraKey = (m) => `${m.project_id}:${m.iid}:${m.updated_at}`;
+const extraQueue = [];
+let extraRunning = 0;
+function wantExtra(m) {
+  const k = extraKey(m);
+  if (S.mrExtra.has(k)) return;
+  S.mrExtra.set(k, null);
+  extraQueue.push(m);
+  pumpExtra();
+}
+function pumpExtra() {
+  while (extraRunning < 4 && extraQueue.length) {
+    const m = extraQueue.shift();
+    extraRunning++;
+    Promise.all([S.gl.mr(m.project_id, m.iid).catch(() => null), S.gl.approvals(m.project_id, m.iid).catch(() => null)])
+      .then(([d, a]) => {
+        const pipe = d?.head_pipeline || d?.pipeline;
+        const x = {
+          pipeline: pipe?.status || "",
+          approved: a?.approved_by?.length ?? null,
+          required: a ? a.approvals_required ?? 0 : null,
+          approvedAll: a ? (a.approvals_required ?? 0) > 0 && a.approvals_left === 0 : false,
+        };
+        S.mrExtra.set(extraKey(m), x);
+        const row = $(`.mr-item[data-pid="${m.project_id}"][data-iid="${m.iid}"]`);
+        if (row) fillExtra(row, x);
+      })
+      .finally(() => { extraRunning--; pumpExtra(); });
+  }
+}
+function fillExtra(row, x) {
+  const dot = $(".pipe-dot", row);
+  if (dot && x.pipeline) { dot.className = `pipe-dot ${PIPE_TONE[x.pipeline] || "idle"}`; dot.title = `Pipeline ${x.pipeline.replace(/_/g, " ")}`; }
+  const ap = $(".mr-approvals", row);
+  if (ap && x.approved != null && (x.approved || x.required)) {
+    const req = Math.max(x.required || 0, x.approved);
+    ap.innerHTML = `${I.check}${x.approved}${req ? `/${req}` : ""}`;
+    ap.classList.toggle("done", x.approvedAll || (req > 0 && x.approved >= req));
+    ap.title = `${x.approved} approval${x.approved === 1 ? "" : "s"}${req ? ` of ${req}` : ""}`;
+    ap.hidden = false;
+  }
+}
+
+let listObserver = null;
+function observeRows(box) {
+  listObserver?.disconnect();
+  listObserver = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      listObserver.unobserve(e.target);
+      const m = S.mrs.find((x) => x.project_id === +e.target.dataset.pid && x.iid === +e.target.dataset.iid);
+      if (m) wantExtra(m);
+    }
+  }, { root: box, rootMargin: "200px 0px" });
+  $$(".mr-item", box).forEach((el) => {
+    const x = S.mrExtra.get(el.dataset.key);
+    if (x) fillExtra(el, x); else listObserver.observe(el);
+  });
+}
+
+function mrMetaRight(m) {
+  return `${m.has_conflicts ? `<span class="mr-conflict" title="Has conflicts">${I.warn}</span>` : ""}
+    <span class="mr-approvals" hidden></span>
+    ${m.user_notes_count ? `<span class="mr-cmt" title="${m.user_notes_count} comments">${I.comment}${m.user_notes_count}</span>` : ""}`;
+}
+
+function mrRowHtml(m) {
+  const on = S.mr && S.mr.pid === m.project_id && S.mr.iid === m.iid;
+  const p = parseTitle(m.title);
+  const ref = S.scope === "project" ? `!${m.iid}` : (m.references?.full || `!${m.iid}`);
+  const draft = m.draft || m.work_in_progress;
+  return `<div class="mr-item ${on ? "on" : ""}" data-pid="${m.project_id}" data-iid="${m.iid}" data-key="${esc(extraKey(m))}" title="${esc(m.title)}">
+    <div class="mr-head">
+      <span class="pipe-dot"></span>
+      ${p.type ? `<span class="mr-type t-${esc(p.type)}">${esc(p.type)}</span>` : ""}
+      ${p.scope ? `<span class="mr-scope">${esc(p.scope)}</span>` : ""}
+      <span class="spacer"></span>
+      <span class="mr-age" title="Updated ${esc(new Date(m.updated_at).toLocaleString())}">${ago(m.updated_at)}</span>
+    </div>
+    <div class="t">${draft ? `<span class="mr-draft">Draft</span>` : ""}${esc(p.text)}</div>
+    <div class="m">
+      <span class="avatar" title="${esc(m.author?.name || "")}">${esc(initials(m.author?.name))}</span>
+      <span class="mr-ref" title="${esc(ref)}">${esc(ref)}</span>
+      <span class="spacer"></span>
+      ${mrMetaRight(m)}
+    </div>
+  </div>`;
+}
+
+function botRowHtml(m) {
+  const on = S.mr && S.mr.pid === m.project_id && S.mr.iid === m.iid;
+  const p = parseTitle(m.title);
+  const dep = parseDep(p.text);
+  return `<div class="mr-item bot ${on ? "on" : ""}" data-pid="${m.project_id}" data-iid="${m.iid}" data-key="${esc(extraKey(m))}" title="${esc(m.title)} · !${m.iid} · ${esc(m.author?.name || "")} · ${ago(m.updated_at)}">
+    <span class="pipe-dot"></span>
+    ${dep
+      ? `<span class="dep-name">${esc(dep.name)}</span>${dep.version ? `<span class="dep-ver">→ ${esc(dep.version)}</span>` : ""}`
+      : `<span class="dep-name">${esc(p.text)}</span>`}
+    <span class="spacer"></span>
+    ${mrMetaRight(m)}
+  </div>`;
+}
+
+const MR_SORT = {
+  updated: (a, b) => new Date(b.updated_at) - new Date(a.updated_at),
+  created: (a, b) => new Date(b.created_at) - new Date(a.created_at),
+  title: (a, b) => parseTitle(a.title).text.localeCompare(parseTitle(b.title).text),
+};
+
 function renderList() {
   const f = S.filter.toLowerCase();
-  const items = S.mrs.filter((m) => !f || `${m.title} ${m.author?.name} ${m.source_branch} !${m.iid}`.toLowerCase().includes(f));
+  const items = S.mrs
+    .filter((m) => !f || `${m.title} ${m.author?.name} ${m.author?.username} ${m.source_branch} !${m.iid}`.toLowerCase().includes(f))
+    .sort(MR_SORT[S.mrSort] || MR_SORT.updated);
   const box = $("#mrs");
-  if (!items.length) { box.innerHTML = `<div class="empty">No open merge requests.</div>`; return; }
-  box.innerHTML = items.map((m) => {
-    const on = S.mr && S.mr.pid === m.project_id && S.mr.iid === m.iid;
-    const ref = S.scope === "project" ? `!${m.iid}` : esc(m.references?.full || `!${m.iid}`);
-    return `<div class="mr-item ${on ? "on" : ""}" data-pid="${m.project_id}" data-iid="${m.iid}">
-      <div class="t">${m.draft || m.work_in_progress ? `<span class="tag">Draft</span>` : ""}${esc(m.title)}</div>
-      <div class="m"><span>${ref}</span><span>·</span><span>${esc(m.author?.name || "")}</span><span>·</span><span>${ago(m.updated_at)}</span>
-      ${m.has_conflicts ? `<span class="tag err-tag">conflicts</span>` : ""}
-      ${m.user_notes_count ? `<span class="cmt">${I.comment}${m.user_notes_count}</span>` : ""}</div>
-    </div>`;
-  }).join("");
+  if (!items.length) { box.innerHTML = `<div class="empty">${f ? "No merge request matches." : "No open merge requests."}</div>`; return; }
+  const people = items.filter((m) => !isBot(m)), bots = items.filter(isBot);
+  const botSelected = bots.some((m) => S.mr && S.mr.pid === m.project_id && S.mr.iid === m.iid);
+  const open = S.botsOpen || !!f || botSelected || !people.length;
+  const conflicts = bots.filter((m) => m.has_conflicts).length;
+  const newest = bots.reduce((a, m) => (!a || new Date(m.updated_at) > new Date(a) ? m.updated_at : a), null);
+  box.innerHTML = people.map(mrRowHtml).join("") + (bots.length ? `
+    <div class="mr-group ${open ? "open" : ""}" id="bots-h">
+      <span class="dir-chev">${I.chev}</span><span>Bots</span><span class="faint">${bots.length}</span>
+      <span class="spacer"></span>
+      ${conflicts ? `<span class="mr-conflict" title="${conflicts} with conflicts">${I.warn}${conflicts}</span>` : ""}
+      <span class="mr-age">${newest ? ago(newest) : ""}</span>
+    </div>
+    ${open ? bots.map(botRowHtml).join("") : ""}` : "");
   $$(".mr-item", box).forEach((el) => (el.onclick = () => openMR(+el.dataset.pid, +el.dataset.iid)));
+  $("#bots-h", box)?.addEventListener("click", () => { S.botsOpen = !open; saveUi(); renderList(); });
+  observeRows(box);
 }
 
 /* ------------------------------------------------------------------ project picker (as in Octopus) */
@@ -542,26 +690,82 @@ function renderLeft() {
       </div>
       <div class="review-progress" title="${viewed} of ${files.length} viewed"><span class="review-progress-bar"><span style="width:${files.length ? (viewed / files.length) * 100 : 0}%"></span></span><span class="review-progress-label">${viewed}/${files.length}</span></div>
     </div>
-    <div class="nav">
-      ${[["overview", "Overview"], ["commits", "Commits"], ["changes", "Changes"]].map(([k, l]) => `<button class="nav-item ${S.tab === k ? "on" : ""}" data-tab="${k}">${l}${k === "changes" ? `<span class="faint">${files.length}</span>` : ""}</button>`).join("")}
+    <div class="section-h"><span>Files</span><span class="spacer"></span>${total ? `<span class="faint" title="Open notes">${I.comment} ${total}</span>` : ""}
+      <span class="files-mode">
+        <button class="icon-btn ${S.settings.fileTree ? "" : "on"}" data-ftree="0" title="View as list">${I.list}</button>
+        <button class="icon-btn ${S.settings.fileTree ? "on" : ""}" data-ftree="1" title="View as tree">${I.tree}</button>
+      </span>
     </div>
-    <div class="section-h"><span>Files</span><span class="spacer"></span>${total ? `<span class="faint" title="Open notes">${I.comment} ${total}</span>` : ""}</div>
-    <div class="files" id="files">
-      ${files.map((f, i) => `<div class="file-row ${S.store.viewed[f.path] ? "viewed" : ""}" data-f="${i}" title="${esc(f.path)}">
-        <span class="letter ${f.newFile ? "A" : f.deleted ? "D" : f.renamed ? "R" : "M"}">${f.newFile ? "A" : f.deleted ? "D" : f.renamed ? "R" : "M"}</span>
-        <span class="file-name">${esc(baseOf(f.path))}</span><span class="file-dir">${esc(dirOf(f.path))}</span>
-        ${counts[f.path] ? `<span class="note-dot" title="${counts[f.path]} open notes"></span>` : ""}
-        ${S.store.viewed[f.path] ? `<span class="viewed-mark">${I.check}</span>` : ""}
-      </div>`).join("")}
+    <div class="files ${S.settings.fileTree ? "tree" : ""}" id="files">
+      ${S.settings.fileTree ? fileTreeHtml(files, counts) : files.map((f, i) => fileRowHtml(f, i, counts)).join("")}
     </div>
     <div class="keys">Select code or drag line numbers, then <b>right-click</b> to comment, ask Claude or highlight.</div>`;
   $("#back").onclick = closeMR;
   $("#open-gl").onclick = () => octopus.openUrl(d.web_url);
-  $$(".nav-item", el).forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; saveUi(); renderLeft(); renderMain(); }));
   $$(".file-row", el).forEach((r) => (r.onclick = () => {
     if (S.tab !== "changes") { S.tab = "changes"; renderLeft(); renderMain(); }
     scrollToFile(+r.dataset.f);
   }));
+  $$("[data-ftree]", el).forEach((b) => (b.onclick = async () => {
+    S.settings.fileTree = b.dataset.ftree === "1";
+    renderLeft();
+    await octopus.storage.set("settings", S.settings);
+  }));
+  $$(".dir-row", el).forEach((r) => (r.onclick = () => {
+    const p = r.dataset.dir;
+    S.treeClosed.has(p) ? S.treeClosed.delete(p) : S.treeClosed.add(p);
+    const scroll = $("#files").scrollTop;
+    renderLeft();
+    $("#files").scrollTop = scroll;
+  }));
+}
+
+const fileLetter = (f) => (f.newFile ? "A" : f.deleted ? "D" : f.renamed ? "R" : "M");
+
+function fileRowHtml(f, i, counts, depth = -1) {
+  const tree = depth >= 0;
+  const l = fileLetter(f);
+  return `<div class="file-row ${S.store.viewed[f.path] ? "viewed" : ""}" data-f="${i}" title="${esc(f.path)}"${tree ? ` style="padding-left:${16 + depth * 12 + 16}px"` : ""}>
+    <span class="letter ${l}">${l}</span>
+    <span class="file-name">${esc(baseOf(f.path))}</span>${tree ? `<span class="spacer"></span>` : `<span class="file-dir">${esc(dirOf(f.path))}</span>`}
+    ${counts[f.path] ? `<span class="note-dot" title="${counts[f.path]} open notes"></span>` : ""}
+    ${S.store.viewed[f.path] ? `<span class="viewed-mark">${I.check}</span>` : ""}
+  </div>`;
+}
+
+/* The changed files as folders, single-child folder chains joined ("src/main/kotlin"), folders first. */
+function fileTreeHtml(files, counts) {
+  const root = { dirs: new Map(), files: [] };
+  files.forEach((f, i) => {
+    let node = root;
+    for (const part of dirOf(f.path).split("/").filter(Boolean)) {
+      if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: [] });
+      node = node.dirs.get(part);
+    }
+    node.files.push(i);
+  });
+  const out = [];
+  const walk = (node, depth, prefix) => {
+    for (const name of [...node.dirs.keys()].sort((a, b) => a.localeCompare(b))) {
+      let label = name, child = node.dirs.get(name);
+      while (child.files.length === 0 && child.dirs.size === 1) {
+        const [n, c] = [...child.dirs][0];
+        label += `/${n}`;
+        child = c;
+      }
+      const path = prefix ? `${prefix}/${label}` : label;
+      const closed = S.treeClosed.has(path);
+      const inside = (n) => n.files.length + [...n.dirs.values()].reduce((a, d) => a + inside(d), 0);
+      out.push(`<div class="dir-row ${closed ? "closed" : ""}" data-dir="${esc(path)}" title="${esc(path)}" style="padding-left:${16 + depth * 12}px">
+        <span class="dir-chev">${I.chev}</span><span class="dir-name">${esc(label)}</span>${closed ? `<span class="faint">${inside(child)}</span>` : ""}
+      </div>`);
+      if (!closed) walk(child, depth + 1, path);
+    }
+    const sorted = [...node.files].sort((a, b) => baseOf(files[a].path).localeCompare(baseOf(files[b].path)));
+    for (const i of sorted) out.push(fileRowHtml(files[i], i, counts, depth));
+  };
+  walk(root, 0, "");
+  return out.join("");
 }
 
 function threadCountsByFile() {
@@ -585,7 +789,7 @@ function renderMain() {
   const total = S.store.threads.filter((t) => t.status !== "resolved").length;
   main.innerHTML = `
     <div class="bar">
-      <span class="bar-title">${{ overview: "Overview", commits: "Commits", changes: "Changes" }[S.tab]}</span>
+      <div class="tabs">${[["overview", "Overview"], ["commits", "Commits", S.mr.commits?.length], ["changes", "Changes", S.mr.files?.length]].map(([k, l, n]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-tab="${k}">${l}${n ? `<span class="tab-count">${n}</span>` : ""}</button>`).join("")}</div>
       <span class="spacer"></span>
       <button class="small ${S.reviewing ? "" : "primary"}" id="claude-review" ${S.reviewing ? "disabled" : ""}>${S.reviewing ? `<span class="spinner"></span> Reviewing…` : `${I.spark} Claude review`}</button>
       ${S.tab === "changes" ? `
@@ -596,6 +800,7 @@ function renderMain() {
       ${S.sideOpen ? "" : `<button class="ghost small" id="open-side" title="Show review notes">${I.notes} Notes${total ? ` <span class="count">${total}</span>` : ""}</button>`}
     </div>
     <div class="page" id="page"></div>`;
+  $$(".bar .tab", main).forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; S.tab = b.dataset.tab; saveUi(); renderLeft(); renderMain(); }));
   $("#claude-review").onclick = runClaudeReview;
   $("#open-side")?.addEventListener("click", () => setSide(true));
   $("#bar-settings").onclick = () => showSettings();
@@ -649,6 +854,8 @@ async function renderCommits() {
   if (!S.mr.commits) {
     page.innerHTML = `<div class="center"><span class="spinner"></span></div>`;
     try { S.mr.commits = await S.gl.commits(S.mr.pid, S.mr.iid); } catch (e) { page.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+    const tab = $('.bar .tab[data-tab="commits"]');
+    if (tab && S.mr.commits.length) tab.innerHTML = `Commits<span class="tab-count">${S.mr.commits.length}</span>`;
     if (S.tab !== "commits") return;
   }
   page.innerHTML = `<div class="overview">${S.mr.commits.map((c) => `<div class="commit"><a class="sha mono" data-url="${esc(c.web_url)}">${esc(c.short_id)}</a><span class="commit-t">${esc(c.title)}</span><span class="faint">${esc(c.author_name)} · ${ago(c.created_at)}</span></div>`).join("") || `<span class="muted">No commits.</span>`}</div>`;
@@ -1784,9 +1991,11 @@ function renderPreview() {
 function bindStatic() {
   bindPicker();
   $$("#scope button").forEach((b) => (b.onclick = () => { S.scope = b.dataset.scope; renderScope(); saveUi(); if (S.gl) loadList(); }));
-  $("#refresh").onclick = async () => { if (!S.gl) return; await loadList(); };
+  $("#refresh").onclick = async () => { if (!S.gl) return; S.mrExtra.clear(); await loadList(); };
   $("#settings-btn").onclick = () => showSettings();
   $("#mr-filter").oninput = (e) => { S.filter = e.target.value; renderList(); };
+  $("#mr-sort").value = S.mrSort;
+  $("#mr-sort").onchange = (e) => { S.mrSort = e.target.value; saveUi(); renderList(); };
   document.addEventListener("mousedown", (e) => {
     if (!e.target.closest("#ctxmenu")) hideMenu();
     // A click anywhere else drops the picked lines; not while writing about them, nor on a line number
@@ -1828,6 +2037,8 @@ S.octoId = [ui.octoId, S.workProjectId].find(has) ?? S.projects[0]?.id ?? null;
 S.scope = ui.scope || "project";
 S.tab = ui.tab || "changes";
 S.sideOpen = ui.sideOpen ?? true;
+S.mrSort = ui.mrSort || "updated";
+S.botsOpen = !!ui.botsOpen;
 
 applySettings();
 renderScope();

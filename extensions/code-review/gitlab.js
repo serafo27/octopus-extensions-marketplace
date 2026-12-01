@@ -53,6 +53,7 @@ export class GitLab {
   }
   globalMRs(params) { return this.all(`/merge_requests?state=opened&order_by=updated_at&${params}`, 200); }
   mr(pid, iid) { return this.req(`/projects/${pid}/merge_requests/${iid}`); }
+  approvals(pid, iid) { return this.req(`/projects/${pid}/merge_requests/${iid}/approvals`); }
 
   async diffs(pid, iid) {
     try {
