@@ -2,6 +2,7 @@ import { GitLab } from "./gitlab.js";
 import { normalizeFile, splitRows, findRow, wordDiff } from "./diff.js";
 import { md, esc } from "./md.js";
 import { langFor, tokenize, paint } from "./highlight.js";
+import { defaultProfile, extractBlock, worktreeDir, reviewPrompt, discussPrompt, applyPrompt, pushPrompt, cleanupPrompt } from "./reviewer.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -34,6 +35,16 @@ const I = {
   list: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg>`,
   tree: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 2.5h4M4 2.5v9.5h3M4 7h3M9 7h4.5M9 12h4.5"/></svg>`,
   warn: `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2L14.2 13H1.8z"/><path d="M8 6.5v3M8 11.2v.01" stroke-linecap="round"/></svg>`,
+  file: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M4 1.5h5l3.5 3.5v9.5H4z"/><path d="M9 1.5V5h3.5"/></svg>`,
+  gitlab: `<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M8 14.6l2.6-8H5.4zM8 14.6L5.4 6.6H1.7zM1.7 6.6l-.8 2.5c-.1.2 0 .5.2.6L8 14.6zM1.7 6.6h3.7L3.8 1.6c-.1-.3-.5-.3-.6 0zM8 14.6l2.6-8h3.7zM14.3 6.6l.8 2.5c.1.2 0 .5-.2.6L8 14.6zM14.3 6.6h-3.7l1.6-5c.1-.3.5-.3.6 0z"/></svg>`,
+  terminal: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3.5"/></svg>`,
+  refresh: `<svg viewBox="0 0 16 16" width="13" height="13"><path fill="currentColor" d="M13.45 5.17a5.75 5.75 0 1 0 .3 4.86.6.6 0 1 0-1.12-.42 4.55 4.55 0 1 1-.38-3.84H10.3a.6.6 0 0 0 0 1.2h3.1a.6.6 0 0 0 .6-.6V3.25a.6.6 0 0 0-1.2 0v1.92z"/></svg>`,
+  book: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2.5 3c2-.6 3.9-.4 5.5 1 1.6-1.4 3.5-1.6 5.5-1v9.5c-2-.6-3.9-.4-5.5 1-1.6-1.4-3.5-1.6-5.5-1z"/><path d="M8 4v9.5"/></svg>`,
+  folder: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M1.5 4a1 1 0 0 1 1-1h3.6l1.5 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>`,
+  chat: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2.5 3h11v7.5H8l-3 2.5v-2.5H2.5z"/><path d="M5.5 6.75h.01M8 6.75h.01M10.5 6.75h.01" stroke-linecap="round" stroke-width="1.8"/></svg>`,
+  search: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L14 14"/></svg>`,
+  up: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 10l4-4 4 4"/></svg>`,
+  down: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 6l4 4 4-4"/></svg>`,
   notes: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg>`,
 };
 
@@ -42,6 +53,8 @@ const DEFAULTS = {
   // the editor
   editorTheme: "auto", fontSize: 12.5, lineHeight: "normal", fontFamily: "", tabSize: 4,
   view: "unified", fileTree: false, wrap: false, syntax: true, wordDiff: true, showGitlab: true, collapseViewed: true,
+  // the reviewer agent
+  reviewMin: "low", reviewMax: 20, reviewTests: true, // reviewMax 0: no limit
 };
 const LINE_HEIGHTS = { compact: 1.45, normal: 1.6, relaxed: 1.85 };
 
@@ -54,10 +67,15 @@ function applySettings() {
   const font = s.fontFamily || (s.editorTheme === "gitlab" ? "GitLab Mono" : "");
   r.setProperty("--code-font", font ? `${cssFamily(font)}, var(--font-mono)` : "var(--font-mono)");
   r.setProperty("--code-tab", String(s.tabSize));
-  const main = $("#main");
-  main.classList.toggle("ed-light", s.editorTheme === "light");
-  main.classList.toggle("ed-dark", s.editorTheme === "dark");
-  main.classList.toggle("ed-gitlab", s.editorTheme === "gitlab");
+  // The editor's theme colours the diff; the settings page keeps Octopus's, only its preview shows the theme.
+  const paintTheme = (el, on) => {
+    if (!el) return;
+    el.classList.toggle("ed-light", on && s.editorTheme === "light");
+    el.classList.toggle("ed-dark", on && s.editorTheme === "dark");
+    el.classList.toggle("ed-gitlab", on && s.editorTheme === "gitlab");
+  };
+  paintTheme($("#main"), !S.inSettings);
+  paintTheme($("#preview-theme"), true);
 }
 
 // Settings that change how lines are drawn: computed again.
@@ -241,7 +259,13 @@ const S = {
   reviewing: false,
   showResolved: false,
   sideOpen: true,
-  sideTab: "notes",
+  sideTab: "notes", // "notes" (mine) | "claude" | "gitlab"
+  claudeFilter: "all",
+  includeMine: true,
+  leftW: 280,
+  sideW: 360,
+  // Search in the changes: the field above the files and the ⌘F box over the diff share it.
+  find: { q: "", cs: false, rx: false, bad: false, open: false, cur: -1, hits: [], byFile: new Map(), files: null, sig: "" },
 };
 
 /* ------------------------------------------------------------------ boot */
@@ -263,6 +287,7 @@ async function connect() {
 function saveUi() {
   return octopus.storage.set("ui", {
     octoId: S.octoId, scope: S.scope, tab: S.tab, sideOpen: S.sideOpen, mrSort: S.mrSort, botsOpen: S.botsOpen,
+    leftW: S.leftW, sideW: S.sideW,
     mr: S.mr?.detail ? { pid: S.mr.pid, iid: S.mr.iid } : null,
     scrollTop: $("#diffs")?.scrollTop || 0,
   });
@@ -627,6 +652,7 @@ async function openMR(pid, iid) {
   S.compose = null;
   S.activeThread = null;
   S.collapsed = new Set();
+  Object.assign(S.find, { q: "", open: false, cur: -1, files: null });
   renderList();
   renderAll();
   try {
@@ -640,7 +666,12 @@ async function openMR(pid, iid) {
     const files = raw.map(normalizeFile).sort((a, b) => a.path.localeCompare(b.path));
     files.forEach((f, i) => { if (f.rows.length > 1500 || f.deleted) S.collapsed.add(i); });
     S.mr = { pid, iid, detail, files, discussions, commits: null };
-    S.store = { threads: [], viewed: {}, review: null, ...(store || {}) };
+    const key = storeKey(pid, iid);
+    S.store = liveStores.get(key) || { threads: [], viewed: {}, review: null, ...(store || {}) };
+    liveStores.set(key, S.store);
+    const a = S.store.agent;
+    if (a?.rawReview) { addFindings(S.store, files, a.rawReview); delete a.rawReview; persistStore(key); }
+    if (a?.expect) ensurePoll(key);
     files.forEach((f, i) => { if (S.settings.collapseViewed && S.store.viewed[f.path]) S.collapsed.add(i); });
     saveUi();
   } catch (e) {
@@ -666,6 +697,9 @@ function renderLeft() {
   $("#review-mode").hidden = !open;
   if (!open) return;
   const el = $("#review-mode");
+  const fl = $("#find-left");
+  const keepFind = fl && document.activeElement === fl ? [fl.selectionStart, fl.selectionEnd] : null;
+  const filesScroll = $("#files")?.scrollTop;
   const back = `<button class="back" id="back">${I.back}<span>Merge requests</span></button>`;
   if (!S.mr.detail) { el.innerHTML = `<div class="side-top">${back}</div>`; $("#back").onclick = closeMR; return; }
   const d = S.mr.detail;
@@ -675,7 +709,7 @@ function renderLeft() {
   const pipe = d.head_pipeline || d.pipeline;
   const pipeTone = pipe ? ({ success: "ok", failed: "bad", running: "run", pending: "run" }[pipe.status] || "") : "";
   const counts = threadCountsByFile();
-  const total = S.store.threads.filter((t) => t.status !== "resolved").length;
+  const total = S.store.threads.filter((t) => t.status !== "resolved" && !t.done).length;
   el.innerHTML = `
     <div class="side-top">${back}<span class="spacer"></span><button class="icon-btn" id="open-gl" title="Open in GitLab">${I.ext}</button></div>
     <div class="review-head">
@@ -690,34 +724,49 @@ function renderLeft() {
       </div>
       <div class="review-progress" title="${viewed} of ${files.length} viewed"><span class="review-progress-bar"><span style="width:${files.length ? (viewed / files.length) * 100 : 0}%"></span></span><span class="review-progress-label">${viewed}/${files.length}</span></div>
     </div>
+    <div class="find-wrap"><span class="find-ico">${I.search}</span><input id="find-left" type="search" placeholder="Search in changes" value="${esc(S.find.q)}" spellcheck="false" autocomplete="off" />${findTogglesHtml("l")}</div>
     <div class="section-h"><span>Files</span><span class="spacer"></span>${total ? `<span class="faint" title="Open notes">${I.comment} ${total}</span>` : ""}
       <span class="files-mode">
         <button class="icon-btn ${S.settings.fileTree ? "" : "on"}" data-ftree="0" title="View as list">${I.list}</button>
         <button class="icon-btn ${S.settings.fileTree ? "on" : ""}" data-ftree="1" title="View as tree">${I.tree}</button>
       </span>
     </div>
-    <div class="files ${S.settings.fileTree ? "tree" : ""}" id="files">
-      ${S.settings.fileTree ? fileTreeHtml(files, counts) : files.map((f, i) => fileRowHtml(f, i, counts)).join("")}
-    </div>
+    <div class="files ${S.settings.fileTree ? "tree" : ""}" id="files">${S.find.q ? findResultsHtml() : filesHtml(counts)}</div>
     <div class="keys">Select code or drag line numbers, then <b>right-click</b> to comment, ask Claude or highlight.</div>`;
   $("#back").onclick = closeMR;
   $("#open-gl").onclick = () => octopus.openUrl(d.web_url);
-  $$(".file-row", el).forEach((r) => (r.onclick = () => {
-    if (S.tab !== "changes") { S.tab = "changes"; renderLeft(); renderMain(); }
-    scrollToFile(+r.dataset.f);
-  }));
+  bindFindLeft();
+  bindFiles();
+  // The field is drawn again: it keeps the focus and the caret while typing, the results their scroll.
+  if (keepFind) { const f = $("#find-left"); f.focus(); try { f.setSelectionRange(...keepFind); } catch {} }
+  if (S.find.q) { if (filesScroll != null) $("#files").scrollTop = filesScroll; markCurrent(false); }
   $$("[data-ftree]", el).forEach((b) => (b.onclick = async () => {
     S.settings.fileTree = b.dataset.ftree === "1";
     renderLeft();
     await octopus.storage.set("settings", S.settings);
   }));
-  $$(".dir-row", el).forEach((r) => (r.onclick = () => {
+}
+
+function filesHtml(counts = threadCountsByFile()) {
+  const files = S.mr.files;
+  return S.settings.fileTree ? fileTreeHtml(files, counts) : files.map((f, i) => fileRowHtml(f, i, counts)).join("");
+}
+
+// The rows of #files: files and folders, or the search results.
+function bindFiles() {
+  const box = $("#files");
+  if (!box) return;
+  const toChanges = () => { if (S.tab !== "changes") { S.tab = "changes"; renderLeft(); renderMain(); } };
+  $$(".file-row", box).forEach((r) => (r.onclick = () => { toChanges(); scrollToFile(+r.dataset.f); }));
+  $$(".dir-row", box).forEach((r) => (r.onclick = () => {
     const p = r.dataset.dir;
     S.treeClosed.has(p) ? S.treeClosed.delete(p) : S.treeClosed.add(p);
-    const scroll = $("#files").scrollTop;
+    const scroll = box.scrollTop;
     renderLeft();
     $("#files").scrollTop = scroll;
   }));
+  $$(".fr-file", box).forEach((r) => (r.onclick = () => { toChanges(); scrollToFile(+r.dataset.f); }));
+  $$(".fr-line", box).forEach((r) => (r.onclick = () => { toChanges(); gotoHit(+r.dataset.k); }));
 }
 
 const fileLetter = (f) => (f.newFile ? "A" : f.deleted ? "D" : f.renamed ? "R" : "M");
@@ -770,7 +819,7 @@ function fileTreeHtml(files, counts) {
 
 function threadCountsByFile() {
   const c = {};
-  for (const t of S.store?.threads || []) if (t.path && t.status !== "resolved") c[t.path] = (c[t.path] || 0) + 1;
+  for (const t of S.store?.threads || []) if (t.path && t.status !== "resolved" && !t.done) c[t.path] = (c[t.path] || 0) + 1;
   return c;
 }
 
@@ -786,12 +835,12 @@ function renderMain() {
   }
   if (S.mr.loading) { main.innerHTML = `<div class="center"><span class="spinner"></span> Loading merge request…</div>`; return; }
   if (S.mr.error) { main.innerHTML = `<div class="err">${esc(S.mr.error)}</div>`; return; }
-  const total = S.store.threads.filter((t) => t.status !== "resolved").length;
+  const total = S.store.threads.filter((t) => t.status !== "resolved" && !t.done).length;
   main.innerHTML = `
     <div class="bar">
       <div class="tabs">${[["overview", "Overview"], ["commits", "Commits", S.mr.commits?.length], ["changes", "Changes", S.mr.files?.length]].map(([k, l, n]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-tab="${k}">${l}${n ? `<span class="tab-count">${n}</span>` : ""}</button>`).join("")}</div>
       <span class="spacer"></span>
-      <button class="small ${S.reviewing ? "" : "primary"}" id="claude-review" ${S.reviewing ? "disabled" : ""}>${S.reviewing ? `<span class="spinner"></span> Reviewing…` : `${I.spark} Claude review`}</button>
+      ${reviewButtonHtml()}
       ${S.tab === "changes" ? `
         <div class="seg small"><button data-view="unified" class="${S.settings.view === "unified" ? "on" : ""}">Inline</button><button data-view="split" class="${S.settings.view === "split" ? "on" : ""}">Side by side</button></div>
         <button class="icon-btn ${S.settings.wrap ? "on" : ""}" id="wrap" title="${S.settings.wrap ? "Long lines wrap (click: scroll sideways)" : "Wrap long lines"}">${I.wrap}</button>` : ""}
@@ -801,7 +850,7 @@ function renderMain() {
     </div>
     <div class="page" id="page"></div>`;
   $$(".bar .tab", main).forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; S.tab = b.dataset.tab; saveUi(); renderLeft(); renderMain(); }));
-  $("#claude-review").onclick = runClaudeReview;
+  $("#claude-review").onclick = onReviewButton;
   $("#open-side")?.addEventListener("click", () => setSide(true));
   $("#bar-settings").onclick = () => showSettings();
   $("#bar-editor").onclick = () => toggleEditorPanel();
@@ -820,6 +869,49 @@ function renderMainKeepScroll() {
   const top = $("#diffs")?.scrollTop;
   renderMain();
   if (top != null && $("#diffs")) $("#diffs").scrollTop = top;
+}
+
+/* Resizable side columns: drag the border, double-click to reset. */
+const COL = {
+  left: { key: "leftW", css: "--left-w", def: 280, min: 200, max: 600 },
+  side: { key: "sideW", css: "--side-w", def: 360, min: 260, max: 800 },
+};
+function applyWidths() {
+  const app = $("#app");
+  for (const c of Object.values(COL)) app.style.setProperty(c.css, `${S[c.key]}px`);
+}
+function bindResizers() {
+  for (const [name, c] of Object.entries(COL)) {
+    const handle = $(`#${name}-resizer`);
+    handle.addEventListener("dblclick", () => { S[c.key] = c.def; applyWidths(); saveUi(); });
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add("dragging");
+      document.body.classList.add("col-resizing");
+      const x0 = e.clientX, w0 = S[c.key];
+      const move = (ev) => {
+        const dx = ev.clientX - x0;
+        // Keep at least 320px for the diff in the middle.
+        const other = name === "left" ? ($("#app").classList.contains("side-closed") ? 0 : S.sideW) : S.leftW;
+        const max = Math.min(c.max, window.innerWidth - other - 320);
+        S[c.key] = Math.round(Math.max(c.min, Math.min(max, w0 + (name === "left" ? dx : -dx))));
+        applyWidths();
+      };
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        handle.classList.remove("dragging");
+        document.body.classList.remove("col-resizing");
+        saveUi();
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+  }
 }
 
 function setSide(open) {
@@ -908,6 +1000,7 @@ function renderChanges() {
   }, { root: $("#diffs"), rootMargin: "1200px 0px" });
   $$("#diffs .file-b.lazy").forEach((el) => lazyObserver.observe(el));
   prepareInIdle();
+  if (S.find.open) renderFindBox();
 }
 
 // Octopus draws pages with WebKit, which has no requestIdleCallback.
@@ -946,6 +1039,7 @@ function renderBody(i) {
   bindPanes(sec);
   markThreads(i);
   if (S.sel?.fi === i) paintSel();
+  paintFind(i);
 }
 
 // Each line's cells by row index, so picking and marking lines never searches the whole file.
@@ -1053,11 +1147,15 @@ const hunkLabel = (s) => {
 
 // Line-number columns as wide as the file's biggest number; a new file has no old numbers, a deleted one no new.
 const digits = (n) => String(n || 0).length;
-const gutter = (n) => `calc(${Math.max(digits(n), 2) + 1}ch + 14px)`;
+// A lane on the left of the line numbers for the avatars of discussions, as on GitLab: in the first gutter
+// shown (inline view), in both (side by side, where a line may be on either side).
+const LANE = 22;
+const gutter = (n, lane) => `calc(${Math.max(digits(n), 2) + 1}ch + ${14 + (lane ? LANE : 0)}px)`;
 function gutters(f) {
   let o = 0, n = 0;
   for (const r of f.rows) { if (r.o > o) o = r.o; if (r.n > n) n = r.n; }
-  return { o: f.newFile ? "0px" : gutter(o), n: f.deleted ? "0px" : gutter(n) };
+  const split = S.settings.view === "split" && !f.newFile && !f.deleted;
+  return { o: f.newFile ? "0px" : gutter(o, true), n: f.deleted ? "0px" : gutter(n, split || f.newFile) };
 }
 
 function unifiedTable(f) {
@@ -1123,12 +1221,10 @@ function bindDiff() {
     if (e.target.closest(".fold") || (e.target.closest(".file-h") && !e.target.closest("button, label, input"))) return toggleFile(i);
     if (e.target.closest(".ask-file")) { S.sel = { fi: i, a: null, b: null }; return startCompose("ask"); }
     if (e.target.closest(".copy-path")) { octopus.copy(S.mr.files[i].path); octopus.toast("Path copied", "info"); return; }
-    const pin = e.target.closest(".pin");
-    if (pin) {
-      if (pin.dataset.thread) focusThread(pin.dataset.thread);
-      else if (pin.dataset.gl) { S.sideTab = "gitlab"; setSide(true); $(`[data-gl-thread="${pin.dataset.gl}"]`)?.scrollIntoView({ block: "center" }); }
-      return;
-    }
+    const badge = e.target.closest(".tbadge");
+    if (badge) return toggleLine(badge.dataset.line);
+    const dact = e.target.closest("[data-dact]");
+    if (dact) return discussionAct(dact.closest(".dcard"), dact.dataset.dact);
     const a = e.target.closest("a[data-url]");
     if (a) { e.preventDefault(); octopus.openUrl(a.dataset.url); }
   });
@@ -1145,6 +1241,7 @@ function bindDiff() {
   });
   // Line numbers: click, drag or shift-click to pick lines.
   diffs.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".tbadge")) return;
     const no = e.target.closest(".no[data-i]");
     if (!no || e.button !== 0) return;
     e.preventDefault();
@@ -1255,29 +1352,71 @@ async function addHighlight() {
 
 /* ------------------------------------------------------------------ inline markers */
 
+/* Discussions inside the diff, as on GitLab: the whole discussion under its line, closed by default; the avatar
+   on the line number opens or closes the discussions of that line. */
+const threadShown = new Map(); // discussion id → open (true) / closed (false); unset: closed
+const isShown = (id) => threadShown.get(id) ?? false;
+
+function noteAvatar(name, ai) {
+  return ai ? `<span class="d-av ai">${I.spark}</span>` : `<span class="d-av">${esc(initials(name))}</span>`;
+}
+function noteHtml({ name, user, at, body, ai, sev }) {
+  return `<div class="d-note">${noteAvatar(name, ai)}<div class="d-main">
+    <div class="d-who"><b>${esc(name)}</b>${user ? `<span class="faint">@${esc(user)}</span>` : ""}${sev ? `<span class="sev sev-${esc(sev)}">${esc(sev)}</span>` : ""}<span class="faint">· ${esc(ago(at))} ago</span></div>
+    <div class="md">${md(body || "")}</div></div></div>`;
+}
+function myDiscussionHtml(t) {
+  const me = S.me?.name || "You";
+  const notes = t.messages.filter((m) => m.role !== "error").map((m, i) => noteHtml({
+    name: m.role === "claude" ? (t.source === "agent" && i === 0 ? "Claude Code reviewer" : "Claude") : t.source === "review" && i === 0 ? "Claude review" : me,
+    user: m.role === "me" && !(t.source === "review" && i === 0) ? S.me?.username : "",
+    at: m.at, body: m.text, ai: m.role === "claude" || (t.source === "review" && i === 0),
+    sev: (t.source === "review" || t.source === "agent") && i === 0 ? t.severity || "low" : "",
+  })).join("");
+  return `<div class="dcard mine ${t.status === "resolved" ? "resolved" : ""} ${t.id === S.activeThread ? "active" : ""}" data-did="${t.id}">
+    <div class="d-bar"><span class="d-kind">${t.source === "agent" ? `Claude Code review${t.decision === "keep" ? " · kept" : t.decision === "discard" ? " · discarded" : ""}` : t.postedUrl ? "Posted to GitLab" : "Your review note · only you see it"}</span><span class="spacer"></span>
+      ${t.status === "resolved" ? `<span class="tag">resolved</span>` : ""}
+      <button class="icon-btn" data-dact="collapse" title="Hide discussion">${I.close}</button></div>
+    ${notes}
+    ${t.pending ? `<div class="d-note pending"><span class="spinner"></span> Claude is thinking…</div>` : ""}
+    <div class="d-foot"><button class="d-reply" data-dact="open">Reply…</button></div>
+  </div>`;
+}
+function glDiscussionHtml(dsc, resolved) {
+  const notes = dsc.notes.filter((x) => !x.system).map((x) => noteHtml({ name: x.author?.name || "", user: x.author?.username, at: x.created_at, body: x.body })).join("");
+  return `<div class="dcard gl ${resolved ? "resolved" : ""}" data-gid="${dsc.id}">
+    <div class="d-bar"><span class="d-kind">GitLab discussion</span><span class="spacer"></span>
+      ${resolved ? `<span class="tag ok">resolved</span>` : ""}
+      <a data-url="${esc(S.mr.detail.web_url)}#note_${dsc.notes[0].id}" title="Open in GitLab">${I.ext}</a>
+      <button class="icon-btn" data-dact="collapse" title="Hide discussion">${I.close}</button></div>
+    ${notes}
+    <div class="d-foot"><button class="d-reply" data-dact="open">Reply…</button></div>
+  </div>`;
+}
+
 function markThreads(only) {
   if (!$("#diffs")) return;
   const scope = only != null ? `#file-${only}` : "#diffs";
-  $$(`${scope} .thread-row`).forEach((tr) => tr.remove());
-  $$(`${scope} .marked, ${scope} .hl`).forEach((td) => td.classList.remove("marked", "hl"));
-  const byRow = new Map();
-  const add = (fi, idx, html) => { const k = `${fi}:${idx}`; if (!byRow.has(k)) byRow.set(k, []); byRow.get(k).push(html); };
+  $$(`${scope} .thread-row`).forEach((tr) => { tr._ro?.disconnect(); tr.remove(); });
+  $$(`${scope} .tbadge`).forEach((b) => b.remove());
+  $$(`${scope} .marked, ${scope} .hl, ${scope} .glmark`).forEach((td) => td.classList.remove("marked", "hl", "glmark"));
+  const byRow = new Map(); // "fi:idx" → [{ id, shown, html, name, ai }]
+  const add = (fi, idx, d) => { const k = `${fi}:${idx}`; if (!byRow.has(k)) byRow.set(k, []); byRow.get(k).push(d); };
   S.mr.files.forEach((f, fi) => {
     if (only != null && fi !== only) return;
     if (S.collapsed.has(fi) || !$(`#file-${fi}`)?._cells) return;
     for (const t of S.store.threads) {
       if (t.path !== f.path || !t.end) continue;
-      if (t.status === "resolved" && !S.showResolved) continue;
+      if (t.done || t.status === "resolved") continue; // done: the code has changed since, nothing to show on it
       const end = findRow(f, t.end);
       if (end < 0) continue;
       const start = t.start ? findRow(f, t.start) : end;
       const cls = t.kind === "highlight" ? "hl" : "marked";
       for (let i = Math.min(start, end); i <= Math.max(start, end); i++) cellsOf(fi, i).forEach((td) => td.classList.add(cls));
       if (t.kind === "highlight" && !t.messages.length) continue;
-      const last = [...t.messages].reverse().find((m) => m.role !== "error");
-      const ai = last?.role === "claude" || t.source === "review";
-      const who = t.pending ? "Claude…" : last?.role === "claude" ? "Claude" : t.source === "review" ? "Claude review" : "You";
-      add(fi, end, `<div class="pin ${t.status === "resolved" ? "resolved" : ""} ${t.id === S.activeThread ? "active" : ""}" data-thread="${t.id}"><span class="who ${ai ? "ai" : ""}">${who}</span><span class="txt">${esc((last?.text || "").replace(/\s+/g, " ").slice(0, 220))}</span>${t.messages.length > 1 ? `<span class="faint">${t.messages.length}</span>` : ""}${t.postedUrl ? `<span class="tag">posted</span>` : ""}</div>`);
+      const resolved = t.decision === "discard";
+      const ai = isAI(t) || t.messages[0]?.role === "claude";
+      add(fi, end, { id: t.id, shown: isShown(t.id, resolved), html: myDiscussionHtml(t), name: ai ? "Claude" : S.me?.name || "You", ai });
     }
     for (const dsc of S.settings.showGitlab ? S.mr.discussions : []) {
       const n = dsc.notes?.[0];
@@ -1287,37 +1426,94 @@ function markThreads(only) {
       if (idx < 0) continue;
       const resolved = dsc.notes.every((x) => !x.resolvable || x.resolved);
       if (resolved && !S.showResolved) continue;
-      add(fi, idx, `<div class="pin gl ${resolved ? "resolved" : ""}" data-gl="${dsc.id}"><span class="who">${esc(n.author?.name || "")}</span><span class="txt">${esc(n.body.replace(/\s+/g, " ").slice(0, 220))}</span>${dsc.notes.length > 1 ? `<span class="faint">+${dsc.notes.length - 1}</span>` : ""}</div>`);
+      cellsOf(fi, idx).forEach((td) => td.classList.add("glmark"));
+      add(fi, idx, { id: dsc.id, shown: isShown(dsc.id, resolved), html: glDiscussionHtml(dsc, resolved), name: n.author?.name || "" });
     }
   });
   for (const [k, list] of byRow) {
-    const [fi, idx] = k.split(":");
-    const cell = cellsOf(+fi, +idx)[0];
+    const [fi, idx] = k.split(":").map(Number);
+    const cells = cellsOf(fi, idx);
+    const cell = cells[0];
     if (!cell) continue;
+    // The avatar on the line number: opens or closes the discussions of this line.
+    const open = list.filter((d) => d.shown);
+    const badge = document.createElement("button");
+    badge.className = `tbadge ${open.length ? "" : "closed"}`;
+    badge.dataset.line = k;
+    badge.title = `${open.length ? "Hide" : "Show"} ${list.length} discussion${list.length > 1 ? "s" : ""}`;
+    badge.innerHTML = `${list[0].ai ? I.spark : esc(initials(list[0].name))}${list.length > 1 ? `<i>${list.length}</i>` : ""}`;
+    const no = cells.find((c) => c.classList.contains("no") && c.offsetWidth > 0) || cell;
+    no.classList.add("has-badge");
+    no.append(badge);
+    if (!open.length) continue;
+    const html = open.map((d) => d.html).join("");
     const tr = cell.closest("tr");
     if (tr) {
       const row = document.createElement("tr");
       row.className = "thread-row";
-      row.innerHTML = `<td colspan="${tr.closest("table").classList.contains("split") ? 4 : 3}">${list.join("")}</td>`;
+      row.innerHTML = `<td colspan="${tr.closest("table").classList.contains("split") ? 4 : 3}"><div class="dlist">${html}</div></td>`;
       let after = tr;
       while (after.nextElementSibling?.classList.contains("thread-row")) after = after.nextElementSibling;
       after.after(row);
       continue;
     }
-    // Columns (lines that don't wrap): a row of the same height in every column, the notes in the first code one.
+    // Columns (lines that don't wrap): the discussions in the first code column, a row as high in the others.
     const nw = cell.closest(".nw");
     const rowK = cell.dataset.k;
-    const h = 10 + list.length * 30;
+    let main = null;
+    const spacers = [];
     $$(".nw-col", nw).forEach((col) => {
       let after = col.querySelector(`[data-k="${rowK}"]`);
       if (!after) return;
       while (after.nextElementSibling?.classList.contains("thread-row")) after = after.nextElementSibling;
       const row = document.createElement("div");
       row.className = "thread-row";
-      row.style.height = `${h}px`;
-      if (col.classList.contains("first")) row.innerHTML = `<div class="pins">${list.join("")}</div>`;
+      if (col.classList.contains("first")) { row.innerHTML = `<div class="dlist">${html}</div>`; main = row; } else spacers.push(row);
       after.after(row);
     });
+    if (main) {
+      const sync = () => { const h = `${main.offsetHeight}px`; spacers.forEach((r) => (r.style.height = h)); };
+      sync();
+      main._ro = new ResizeObserver(sync);
+      main._ro.observe(main);
+    }
+  }
+}
+
+function toggleLine(key) {
+  const [fi, idx] = key.split(":").map(Number);
+  const f = S.mr.files[fi];
+  const ids = [];
+  for (const t of S.store.threads) {
+    if (t.path === f.path && t.end && !t.done && t.status !== "resolved" && findRow(f, t.end) === idx && !(t.kind === "highlight" && !t.messages.length)) ids.push([t.id, false]);
+  }
+  for (const dsc of S.mr.discussions) {
+    const p = dsc.notes?.[0]?.position;
+    if (!p || (p.new_path !== f.path && p.old_path !== f.path)) continue;
+    if (f.rows.findIndex((r) => r.t !== "hunk" && (p.new_line ? r.n === p.new_line : r.o === p.old_line)) === idx) ids.push([dsc.id, dsc.notes.every((x) => !x.resolvable || x.resolved)]);
+  }
+  const anyOpen = ids.some(([id, res]) => isShown(id, res));
+  ids.forEach(([id]) => threadShown.set(id, !anyOpen));
+  markThreads(fi);
+}
+
+function discussionAct(card, act) {
+  const id = card.dataset.did || card.dataset.gid;
+  if (act === "collapse") {
+    threadShown.set(id, false);
+    return markThreads(+card.closest(".file").dataset.f);
+  }
+  if (act === "open") {
+    if (card.dataset.did) {
+      focusThread(id);
+      setTimeout(() => $(`textarea[data-draft="${id}"]`)?.focus(), 0);
+    } else {
+      S.sideTab = "gitlab"; S.sideMode = "notes";
+      if (!S.sideOpen) setSide(true); else renderSide();
+      const el = $(`[data-gl-thread="${id}"]`);
+      el?.scrollIntoView({ block: "center" });
+      $(`textarea[data-gl-reply="${id}"]`)?.focus();
+    }
   }
 }
 
@@ -1354,34 +1550,65 @@ const MODE = {
   mr: { title: "Ask about the merge request", placeholder: "Ask Claude about the whole merge request…", primary: "ask" },
 };
 
+const isAI = (t) => t.source === "agent" || t.source === "review";
+const SEV_RANK = { high: 0, medium: 1, low: 2 };
+
 function renderSide() {
   const side = $("#side");
   if (!S.mr?.detail || !S.store) { side.innerHTML = ""; return; }
   if (S.sideMode === "editor") return renderEditorPanel();
-  const mine = S.store.threads.filter((t) => S.showResolved || t.status !== "resolved");
-  const resolvedCount = S.store.threads.filter((t) => t.status === "resolved").length;
+  // A redraw keeps the field being typed in, its caret, and the scroll of the same tab.
+  const el = document.activeElement;
+  const keep = el && side.contains(el) && el.tagName === "TEXTAREA"
+    ? { sel: el.id ? `#${el.id}` : el.dataset.draft ? `textarea[data-draft="${el.dataset.draft}"]` : el.dataset.post ? `textarea[data-post="${el.dataset.post}"]` : el.dataset.glReply ? `textarea[data-gl-reply="${el.dataset.glReply}"]` : null, a: el.selectionStart, b: el.selectionEnd }
+    : null;
+  const scroll = S.lastSideTab === S.sideTab ? $("#side-b")?.scrollTop : 0;
+  S.lastSideTab = S.sideTab;
+  const threads = S.store.threads;
+  const mine = threads.filter((t) => !isAI(t));
+  const ai = threads.filter(isAI);
   const glThreads = S.mr.discussions.filter((d) => d.notes?.[0] && !d.notes[0].system && d.notes[0].position);
   const glOpen = glThreads.filter((d) => !d.notes.every((x) => !x.resolvable || x.resolved));
+  const counts = {
+    notes: mine.filter((t) => t.status !== "resolved").length,
+    claude: ai.filter((t) => (t.source === "agent" ? !t.decision && !t.done : t.status !== "resolved")).length,
+    gitlab: glOpen.length,
+  };
+  const tab = (k, label, icon = "") => `<button class="${S.sideTab === k ? "on" : ""}" data-st="${k}">${icon}<span>${label}</span>${counts[k] ? `<span class="count">${counts[k]}</span>` : ""}</button>`;
+  const busy = S.store.agent && ["reviewing", "applying", "pushing", "cleaning"].includes(S.store.agent.status);
   side.innerHTML = `
     <div class="side-h">
       <span class="side-title">Review notes</span>
       <span class="spacer"></span>
       <button class="icon-btn" id="close-side" title="Close review notes">${I.close}</button>
     </div>
-    <div class="side-tabs">
-      <button class="${S.sideTab === "notes" ? "on" : ""}" data-st="notes">Mine <span class="count">${S.store.threads.filter((t) => t.status !== "resolved").length}</span></button>
-      <button class="${S.sideTab === "gitlab" ? "on" : ""}" data-st="gitlab">GitLab <span class="count">${glOpen.length}</span></button>
-      <span class="spacer"></span>
-      <label class="resolved-toggle" title="Show resolved notes"><input type="checkbox" id="show-resolved" ${S.showResolved ? "checked" : ""}/> Resolved${resolvedCount && S.sideTab === "notes" ? ` (${resolvedCount})` : ""}</label>
-    </div>
-    <div class="side-b" id="side-b">
-      ${S.sideTab === "notes" ? `${composerHtml()}${S.store.review ? reviewCardHtml() : ""}${notesListHtml(mine)}` : glListHtml(glThreads)}
-    </div>`;
+    <div class="side-tabs">${tab("notes", "Mine", I.comment)}${tab("claude", "Claude", busy ? `<span class="spinner tiny"></span>` : I.spark)}${tab("gitlab", "GitLab", I.gitlab)}</div>
+    ${S.sideTab === "notes" ? mineToolsHtml(mine) : S.sideTab === "gitlab" ? `<div class="side-tools"><span class="faint">Discussions on the diff</span><span class="spacer"></span>${resolvedToggleHtml(glThreads.length - glOpen.length)}</div>` : ""}
+    <div class="side-b" id="side-b">${S.sideTab === "notes" ? `${composerHtml()}${notesListHtml(mine.filter((t) => S.showResolved || t.status !== "resolved"))}`
+      : S.sideTab === "claude" ? claudeTabHtml(ai) : glListHtml(glThreads)}</div>
+    ${S.sideTab === "claude" ? applyBarHtml(ai) : ""}`;
   bindSide();
+  if (scroll) $("#side-b").scrollTop = scroll;
+  if (keep?.sel) {
+    const f = $(keep.sel, side);
+    if (f) { f.focus(); try { f.setSelectionRange(keep.a, keep.b); } catch {} }
+  }
+}
+
+const resolvedToggleHtml = (n, label = "Resolved") => `<label class="resolved-toggle" title="Show ${label.toLowerCase()}"><input type="checkbox" id="show-resolved" ${S.showResolved ? "checked" : ""}/> ${label}${n ? ` ${n}` : ""}</label>`;
+
+function mineToolsHtml(mine) {
+  const n = fixableThreads().length;
+  return `<div class="side-tools">
+    <button class="small ghost" data-act="new-mr" title="Ask Claude about the whole merge request">${I.spark} Ask about the MR</button>
+    <span class="spacer"></span>
+    ${n ? `<button class="small ghost" id="fix-all" title="Open a Claude Code session in the project with every open note and its lines, to make the changes">${I.edit} Fix all <span class="count">${n}</span></button>` : ""}
+    ${resolvedToggleHtml(mine.filter((t) => t.status === "resolved").length, "Done")}
+  </div>`;
 }
 
 function composerHtml() {
-  if (!S.compose) return `<button class="new-q" data-act="new-mr">${I.spark}<span>Ask Claude about the whole merge request</span></button>`;
+  if (!S.compose) return "";
   const info = S.compose.mode === "mr" ? null : selInfo(S.sel);
   const mode = MODE[S.compose.mode];
   const quote = info?.rows?.length ? info.rows.map((r) => `${{ add: "+", del: "-", ctx: " " }[r.t]} ${r.s}`).join("\n") : "";
@@ -1400,12 +1627,11 @@ function composerHtml() {
 
 function reviewCardHtml() {
   const r = S.store.review;
-  return `<div class="review-card"><div class="review-card-h">${I.spark}<span>Claude review</span><span class="faint">${ago(r.at)} ago</span><span class="spacer"></span><button class="icon-btn" data-act="dismiss-review" title="Dismiss">${I.close}</button></div><div class="md">${md(r.summary || "")}</div></div>`;
+  return `<div class="review-card"><div class="review-card-h">${I.spark}<span>Quick review</span><span class="faint">${ago(r.at)} ago</span><span class="spacer"></span><button class="icon-btn" data-act="dismiss-review" title="Dismiss">${I.close}</button></div><div class="md">${md(r.summary || "")}</div></div>`;
 }
 
-function notesListHtml(threads) {
-  if (!threads.length) return `<div class="side-empty">${I.comment}<div>No notes yet.</div><div class="faint">Select code in the diff and right-click to comment, ask Claude, or highlight it.</div></div>`;
-  // Grouped by file, in the order of the diff; the merge request's own first.
+// Grouped by file, in the order of the diff; the merge request's own first.
+function groupByFile(threads) {
   const order = new Map(S.mr.files.map((f, i) => [f.path, i]));
   const groups = new Map();
   for (const t of threads) {
@@ -1414,10 +1640,13 @@ function notesListHtml(threads) {
     groups.get(k).push(t);
   }
   const keys = [...groups.keys()].sort((a, b) => (a ? order.get(a) ?? 1e9 : -1) - (b ? order.get(b) ?? 1e9 : -1));
-  return keys.map((k) => {
-    const list = groups.get(k).sort((a, b) => (a.end?.n ?? a.end?.o ?? 0) - (b.end?.n ?? b.end?.o ?? 0));
-    return `<div class="group-h" title="${esc(k)}"><span class="g-name">${k ? esc(baseOf(k)) : "Merge request"}</span><span class="g-dir">${esc(dirOf(k))}</span><span class="spacer"></span><span class="count">${list.length}</span></div>${list.map(threadHtml).join("")}`;
-  }).join("");
+  return keys.map((k) => [k, groups.get(k).sort((a, b) => (a.end?.n ?? a.end?.o ?? 0) - (b.end?.n ?? b.end?.o ?? 0))]);
+}
+const groupHtml = (k, n) => `<div class="group-h" title="${esc(k)}">${k ? I.file : I.comment}<span class="g-name">${k ? esc(baseOf(k)) : "Merge request"}</span><span class="g-dir">${esc(dirOf(k))}</span><span class="spacer"></span><span class="count">${n}</span></div>`;
+
+function notesListHtml(threads) {
+  if (!threads.length) return `<div class="side-empty">${I.comment}<div>No notes yet.</div><div class="faint">Select code in the diff and right-click to comment, ask Claude, or highlight it.</div></div>`;
+  return groupByFile(threads).map(([k, list]) => `${groupHtml(k, list.length)}<div class="group-b">${list.map(threadHtml).join("")}</div>`).join("");
 }
 
 function threadHtml(t) {
@@ -1426,23 +1655,27 @@ function threadHtml(t) {
   const last = [...t.messages].reverse().find((m) => m.role !== "error");
   const bare = t.kind === "highlight" && !t.messages.length;
   const kind = t.kind === "highlight" ? `<span class="kind hl-kind">${I.mark}</span>`
-    : t.source === "review" ? `<span class="sev sev-${esc(t.severity || "low")}">${esc(t.severity || "note")}</span>`
+    : t.source === "review" ? `<span class="kind ai">${I.spark}</span>`
     : last?.role === "claude" || t.pending ? `<span class="kind ai">${I.spark}</span>` : `<span class="kind">${I.comment}</span>`;
   const summary = bare ? (t.code?.find((r) => r.s.trim())?.s.trim() || "Highlighted") : (first?.text || "").replace(/\s+/g, " ");
-  const head = `<div class="thread-h" data-act="toggle">${kind}<span class="line">${esc(t.lineLabel || "")}</span><span class="sum ${bare ? "mono" : ""}">${esc(summary.slice(0, 160))}</span>
-    ${t.pending ? `<span class="spinner"></span>` : t.messages.length > 1 ? `<span class="count">${t.messages.length}</span>` : ""}${t.postedUrl ? `<span class="tag">posted</span>` : ""}</div>`;
-  if (!open) return `<div class="thread ${t.status === "resolved" ? "resolved" : ""}" data-thread="${t.id}">${head}</div>`;
+  const who = t.pending ? "Claude is answering…" : bare ? "Highlight" : last?.role === "claude" ? "Claude" : t.source === "review" ? "Quick review" : "You";
+  const head = `<div class="thread-h" data-act="toggle">${kind}<div class="t-main">
+      <div class="t-top"><span class="line">${esc(t.lineLabel || (t.path ? "" : "MR"))}</span><span class="t-who">${who}${last ? ` · ${ago(last.at)}` : ""}</span><span class="spacer"></span>
+        ${t.source === "review" ? `<span class="sev sev-${esc(t.severity || "low")}">${esc(t.severity || "note")}</span>` : ""}
+        ${t.pending ? `<span class="spinner tiny"></span>` : t.messages.length > 1 ? `<span class="count" title="${t.messages.length} messages">${I.comment}${t.messages.length}</span>` : ""}${t.postedUrl ? `<span class="tag">posted</span>` : ""}${t.status === "resolved" ? `<span class="tag ok">done</span>` : ""}</div>
+      <div class="sum ${bare ? "mono" : ""}">${esc(summary.slice(0, 260))}</div></div></div>`;
+  if (!open) return `<div class="thread ${t.status === "resolved" ? "resolved" : ""}" data-thread="${t.id}">${head}<div class="t-done-row"><button class="link" data-act="toggle-resolve" title="${t.status === "resolved" ? "Back to the open notes" : "Archive it: hidden unless Done is ticked"}">${t.status === "resolved" ? "Reopen" : `${I.check} Mark as done`}</button></div></div>`;
   return `<div class="thread open ${t.status === "resolved" ? "resolved" : ""}" data-thread="${t.id}">
     ${head}
     <div class="thread-tools">
       ${t.end ? `<button class="link" data-act="goto">Show in diff</button>` : ""}
       <span class="spacer"></span>
       ${t.postedUrl ? `<a data-url="${esc(t.postedUrl)}">On GitLab ${I.ext}</a>` : ""}
-      <button class="link" data-act="toggle-resolve">${t.status === "resolved" ? "Reopen" : "Resolve"}</button>
+      <button class="link" data-act="toggle-resolve">${t.status === "resolved" ? "Reopen" : "Mark as done"}</button>
       <button class="link danger" data-act="delete">Delete</button>
     </div>
     ${t.code?.length && t.kind === "highlight" ? `<pre class="quote">${esc(t.code.map((r) => r.s).join("\n"))}</pre>` : ""}
-    ${t.messages.map((m, i) => `<div class="msg ${m.role}"><div class="who">${m.role === "claude" ? `${I.spark} Claude` : m.role === "error" ? "Error" : t.source === "review" && i === 0 ? `${I.spark} Claude review` : "You"}<span class="faint">${ago(m.at)}</span>${m.role === "claude" ? `<button class="link" data-act="copy" data-m="${i}">Copy</button>` : ""}</div><div class="md">${md(m.text)}</div></div>`).join("")}
+    ${t.messages.map((m, i) => `<div class="msg ${m.role}"><div class="who">${m.role === "claude" ? `${I.spark} Claude` : m.role === "error" ? "Error" : t.source === "review" && i === 0 ? `${I.spark} Quick review` : "You"}<span class="faint">${ago(m.at)}</span>${m.role === "claude" ? `<button class="link" data-act="copy" data-m="${i}">Copy</button>` : ""}</div><div class="md">${md(m.text)}</div></div>`).join("")}
     ${t.pending ? `<div class="pending"><span class="spinner"></span> Claude is thinking…</div>` : ""}
     ${t.posting != null ? postEditorHtml(t) : `<div class="reply">
       <textarea data-draft="${t.id}" rows="2" placeholder="${t.messages.length ? "Follow up, or ask Claude…" : "Add a comment…"}">${esc(S.drafts[t.id] || "")}</textarea>
@@ -1454,6 +1687,142 @@ function threadHtml(t) {
         ${t.messages.length ? `<button class="small ghost" data-act="post" title="Post as a comment on the merge request">Post to GitLab</button>` : ""}
         ${t.path && t.messages.length ? `<button class="small ghost" data-act="fix" title="Open a Claude Code session in the project to make this change">Fix…</button>` : ""}
       </div></div>`}
+  </div>`;
+}
+
+/* ---- the Claude tab: the reviewer agent, its findings to triage, then apply */
+
+function claudeTabHtml(ai) {
+  const all = ai.filter((t) => t.source === "agent");
+  const found = all.filter((t) => !t.done);
+  const done = all.filter((t) => t.done);
+  const legacy = ai.filter((t) => t.source === "review" && (S.showResolved || t.status !== "resolved"));
+  const n = { all: found.length, todo: found.filter((t) => !t.decision).length, keep: found.filter((t) => t.decision === "keep").length, discard: found.filter((t) => t.decision === "discard").length, done: done.length };
+  const flt = S.claudeFilter;
+  const shown = flt === "done" ? [...done] : found.filter((t) => flt === "all" || (flt === "todo" ? !t.decision : t.decision === flt));
+  const order = new Map(S.mr.files.map((f, i) => [f.path, i]));
+  shown.sort((a, b) => (SEV_RANK[a.severity] ?? 3) - (SEV_RANK[b.severity] ?? 3) || (order.get(a.path) ?? 1e9) - (order.get(b.path) ?? 1e9) || (a.end?.n ?? 0) - (b.end?.n ?? 0));
+  const chip = (k, label) => `<button class="chip ${flt === k ? "on" : ""}" data-cf="${k}">${label}<span>${n[k]}</span></button>`;
+  return `${agentCardHtml(all.length)}
+    ${all.length ? `<div class="chips">${chip("all", "All")}${chip("todo", "To decide")}${chip("keep", "Kept")}${chip("discard", "Discarded")}${done.length ? chip("done", "Done") : ""}</div>` : ""}
+    ${shown.map(findingHtml).join("") || (all.length ? `<div class="side-empty small"><div class="faint">Nothing here.</div></div>` : "")}
+    ${legacy.length || S.store.review ? `<div class="group-h">${I.spark}<span class="g-name">Earlier quick review</span><span class="spacer"></span><span class="count">${legacy.length}</span></div>${S.store.review ? reviewCardHtml() : ""}<div class="group-b">${legacy.map(threadHtml).join("")}</div>` : ""}`;
+}
+
+function agentCardHtml(nFindings) {
+  const a = S.store.agent;
+  const d = S.mr.detail;
+  const proj = S.projects.find((p) => p.id === (a?.projectId || mrOctoProject()));
+  const live = a?.termId && !["done", "lost", "error"].includes(a.status);
+  const sessionBtn = live ? `<button class="small ghost" data-agent="show" title="Show the Claude Code session in the project's terminals">${I.terminal} Session</button>` : "";
+  const warn = a?.stalled ? `<div class="ac-warn">${I.warn}<span>Claude Code is waiting for you in the session (a question, or a permission to run a command).</span><button class="link" data-agent="show">Open it</button></div>` : "";
+  if (!a || a.status === "done") {
+    return `<div class="agent-card idle">
+      <div class="ac-h">${I.spark}<b>Claude Code reviewer</b></div>
+      <div class="ac-desc">Checks out <span class="mono">${esc(d.source_branch)}</span> in a separate git worktree of ${proj ? `<b>${esc(proj.name)}</b>` : "the project"}, reads the code around the changes and comments here. You keep, discard or discuss each comment; nothing changes until you apply.</div>
+      <div class="ac-actions"><button class="small primary" data-agent="start">${I.spark} Start review</button><span class="spacer"></span><button class="link" data-agent="settings">Reviewer profile…</button></div>
+    </div>`;
+  }
+  const busy = { reviewing: "Reviewing", applying: "Applying and committing", pushing: "Pushing", cleaning: "Removing the worktree" }[a.status];
+  if (busy) {
+    const since = a.status === "reviewing" ? a.startedAt : a.stepAt || a.startedAt;
+    return `<div class="agent-card busy">
+      <div class="ac-h"><span class="spinner"></span><b>${busy}…</b><span class="faint" id="agent-elapsed">${esc(ago(since))}</span><span class="spacer"></span>${sessionBtn}${a.status === "reviewing" ? `<button class="small ghost" data-agent="stop">Stop</button>` : ""}</div>
+      ${warn}
+      <div class="ac-activity mono" id="agent-activity">${esc(a.activity || "Starting Claude Code…")}</div>
+    </div>`;
+  }
+  if (a.status === "error" || a.status === "lost") {
+    return `<div class="agent-card err">
+      <div class="ac-h">${I.warn}<b>${a.status === "lost" ? "The review session is gone" : "Couldn't start the review"}</b></div>
+      <div class="ac-desc">${esc(a.error || "")}</div>
+      <div class="ac-actions"><button class="small primary" data-agent="start">${I.spark} Start a new review</button></div>
+    </div>`;
+  }
+  if (a.status === "applied" || a.status === "pushed") {
+    const c = a.commit || {};
+    const tests = String(c.tests || "");
+    const tone = /^pass/i.test(tests) ? "success" : /^fail/i.test(tests) ? "error" : "";
+    const pushed = a.status === "pushed";
+    return `<div class="agent-card ok">
+      <div class="ac-h">${I.check}<b title="${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}">${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}</b><span class="mono faint">${esc(String(c.commit || "").slice(0, 8))}</span><span class="spacer"></span>${sessionBtn}</div>
+      <div class="ac-commit">${esc(c.subject || "")}</div>
+      ${tests ? `<div class="ac-tests ${tone}">Tests: ${esc(tests.slice(0, 400))}</div>` : ""}<div class="ac-meta">${c.files?.length ? `<span class="faint">${c.files.length} file${c.files.length === 1 ? "" : "s"}</span>` : ""}</div>
+      ${a.pushError ? `<div class="ac-warn">${I.warn}<span>Push failed: ${esc(a.pushError)}</span></div>` : ""}
+      ${c.report ? `<details class="ac-details"><summary>What was done</summary><div class="md">${md(c.report)}</div></details>` : ""}
+      ${warn}
+      <div class="ac-actions">${pushed
+        ? `<button class="small" data-agent="cleanup" title="Remove the worktree and close the session">Remove worktree</button><span class="spacer"></span><button class="small ghost" data-agent="start">New review</button>`
+        : `<button class="small primary" data-agent="push">Push to ${esc(d.source_branch)}</button><button class="small ghost" data-agent="show">See the diff</button>`}</div>
+    </div>`;
+  }
+  // ready: findings to triage
+  return `<div class="agent-card">
+    <div class="ac-h">${I.spark}<b>Review done</b><span class="faint">${nFindings} comment${nFindings === 1 ? "" : "s"} · ${esc(ago(a.finishedAt || a.startedAt))} ago</span><span class="spacer"></span>${sessionBtn}<button class="icon-btn" data-agent="start" title="Review again (replaces these comments)">${I.refresh}</button></div>
+    ${a.summary ? `<details class="ac-details" ${S.summaryOpen ? "open" : ""}><summary>Summary</summary><div class="md">${md(a.summary)}</div></details>` : ""}
+    ${warn}
+  </div>`;
+}
+
+function suggestionHtml(t) {
+  const s = t.suggestion;
+  if (!s || typeof s.replacement !== "string") return "";
+  const before = typeof s.original === "string" ? s.original : t.code.filter((r) => r.t !== "del").map((r) => r.s).join("\n");
+  const line = (cls, sign) => (l) => `<div class="sl ${cls}"><span class="sg">${sign}</span>${esc(l) || " "}</div>`;
+  const range = s.startLine ? `L${s.startLine}${s.endLine && s.endLine !== s.startLine ? `–${s.endLine}` : ""}` : "";
+  return `<div class="sugg">
+    <div class="sugg-h">${I.edit}<span>Proposed change</span><span class="faint mono">${range}</span><span class="spacer"></span><button class="link" data-act="copy-sugg">Copy</button></div>
+    <div class="sugg-b">${before ? before.split("\n").map(line("del", "−")).join("") : ""}${s.replacement.split("\n").map(line("add", "+")).join("")}</div>
+  </div>`;
+}
+
+const findingPending = (t) => t.pending || S.store.agent?.expect === `reply:${t.id}`;
+
+function findingHtml(t) {
+  const open = t.id === S.activeThread;
+  const dec = t.decision;
+  const comment = t.messages[0]?.text || "";
+  const loc = t.path ? `${baseOf(t.path)}${t.lineLabel ? `:${t.lineLabel.slice(1)}` : ""}` : "";
+  const pending = findingPending(t);
+  const replies = t.messages.slice(1);
+  return `<div class="thread finding ${dec || "todo"} ${open ? "open" : ""} ${t.done ? "done" : ""}" data-thread="${t.id}">
+    <div class="f-head" data-act="toggle">
+      <span class="sev sev-${esc(t.severity || "low")}">${esc(t.severity || "low")}</span>
+      <span class="f-title">${esc(t.title || comment.split("\n")[0].slice(0, 140))}</span>
+      ${dec === "keep" ? `<span class="f-dec keep">${I.check}</span>` : dec === "discard" ? `<span class="f-dec discard">${I.close}</span>` : ""}
+    </div>
+    <div class="f-loc">${t.path ? (t.end ? `<button class="link mono" data-act="goto" title="${esc(t.path)}">${esc(loc)}</button>` : `<span class="mono" title="${esc(t.path)} (not in the diff)">${esc(loc)}</span>`) : ""}
+      ${t.category ? `<span>${esc(t.category)}</span>` : ""}${t.suggestion ? `<span>${I.edit} change</span>` : ""}${replies.length ? `<span>${I.comment} ${replies.length}</span>` : ""}</div>
+    ${open ? `<div class="f-body md">${md(comment)}</div>${suggestionHtml(t)}
+      ${replies.map((m) => `<div class="msg ${m.role}"><div class="who">${m.role === "claude" ? `${I.spark} Claude` : m.role === "error" ? "Error" : "You"}<span class="faint">${ago(m.at)}</span></div><div class="md">${md(m.text)}</div></div>`).join("")}`
+      : ""}
+    ${pending ? `<div class="pending"><span class="spinner"></span> Claude is answering…</div>` : ""}
+    ${open && !pending && t.posting == null ? `<div class="reply">
+      <textarea data-draft="${t.id}" rows="2" placeholder="Discuss: ask why, or say how it should change…">${esc(S.drafts[t.id] || "")}</textarea>
+      <div class="actions"><button class="small primary" data-act="ask">${I.spark} Send</button><span class="hint">⌘↵ · Claude answers with the repository at hand</span></div></div>` : ""}
+    ${t.posting != null ? postEditorHtml(t) : ""}
+    <div class="f-actions">
+      <button class="small dec-keep ${dec === "keep" ? "on" : ""}" data-act="keep" title="Keep: it goes into the commit">${I.check} Keep</button>
+      <button class="small dec-discard ${dec === "discard" ? "on" : ""}" data-act="discard" title="Discard">${I.close} Discard</button>
+      ${open ? "" : `<button class="small ghost" data-act="discuss" title="Discuss it with Claude">${I.comment} Discuss</button>`}
+      <span class="spacer"></span>
+      <button class="small ghost" data-act="post" title="Post it on GitLab as a comment (with a suggestion when there's a change)">Post</button>
+      ${open ? "" : `<button class="small ghost" data-act="done" title="${t.done ? "Back to the comments" : "Archive it: listed under Done, left out of Apply"}">${t.done ? "Restore" : `${I.check} Mark as done`}</button>`}
+    </div>
+  </div>`;
+}
+
+function applyBarHtml(ai) {
+  const a = S.store.agent;
+  if (!a || a.status !== "ready") return "";
+  const kept = ai.filter((t) => t.source === "agent" && t.decision === "keep" && !t.done).length;
+  const notes = fixableThreads().length;
+  const total = kept + (S.includeMine ? notes : 0);
+  const what = [kept ? `${kept} change${kept === 1 ? "" : "s"}` : "", S.includeMine && notes ? `${notes} note${notes === 1 ? "" : "s"}` : ""].filter(Boolean).join(" + ");
+  return `<div class="apply-bar">
+    ${notes ? `<label class="resolved-toggle" title="Your ${notes} open note${notes === 1 ? "" : "s"} in Mine go into the same commit"><input type="checkbox" id="include-mine" ${S.includeMine ? "checked" : ""}/> + my notes <span class="count">${notes}</span></label>` : `<span class="faint">${kept ? "" : "Keep comments to apply them"}</span>`}
+    <span class="spacer"></span>
+    <button class="primary small" id="apply" ${total && !a.expect ? "" : "disabled"} title="${what ? `${what}: ` : ""}Claude makes the changes in the worktree, runs the tests and makes one commit. It doesn't push.">${I.check} Apply${total ? ` ${total}` : ""}</button>
   </div>`;
 }
 
@@ -1491,6 +1860,12 @@ function bindSide() {
   const side = $("#side");
   bindLinks(side);
   $("#close-side").onclick = () => setSide(false);
+  $$("[data-agent]", side).forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); agentAct(b.dataset.agent); }));
+  $$(".chips [data-cf]", side).forEach((b) => (b.onclick = () => { S.claudeFilter = b.dataset.cf; renderSide(); }));
+  $("#include-mine")?.addEventListener("change", (e) => { S.includeMine = e.target.checked; renderSide(); });
+  $("#apply")?.addEventListener("click", applyAgent);
+  $$(".ac-details", side).forEach((d) => d.addEventListener("toggle", () => { if (d.querySelector("summary")?.textContent === "Summary") S.summaryOpen = d.open; }));
+  $("#fix-all")?.addEventListener("click", fixAllInTerminal);
   $$(".side-tabs [data-st]").forEach((b) => (b.onclick = () => { S.sideTab = b.dataset.st; renderSide(); }));
   $("#show-resolved")?.addEventListener("change", (e) => { S.showResolved = e.target.checked; renderSide(); markThreads(); });
   $$("[data-act=new-mr]").forEach((b) => (b.onclick = () => { S.sel = null; paintSel(); startCompose("mr"); }));
@@ -1524,7 +1899,8 @@ function cancelCompose() {
 function focusThread(id) {
   S.activeThread = id;
   S.sideMode = "notes";
-  S.sideTab = "notes";
+  const th = S.store.threads.find((x) => x.id === id);
+  S.sideTab = th && isAI(th) ? "claude" : "notes";
   if (!S.sideOpen) setSide(true); else renderSide();
   markThreads();
   $(`.thread[data-thread="${id}"]`)?.scrollIntoView({ block: "nearest" });
@@ -1633,6 +2009,25 @@ async function threadAct(id, act, el) {
     return;
   }
   if (act === "goto") return gotoThread(t);
+  if (act === "keep" || act === "discard") {
+    t.decision = t.decision === act ? null : act;
+    if (S.activeThread === id && t.decision) S.activeThread = null;
+    await saveStore(); afterThreadsChanged(); return;
+  }
+  if (act === "done") {
+    t.done = !t.done;
+    if (S.activeThread === id) S.activeThread = null;
+    if (S.claudeFilter === "done" && !S.store.threads.some((x) => x.source === "agent" && x.done)) S.claudeFilter = "all";
+    await saveStore(); afterThreadsChanged(); return;
+  }
+  if (act === "discuss") { S.activeThread = id; renderSide(); $(`textarea[data-draft="${id}"]`)?.focus(); return; }
+  if (act === "copy-sugg") { octopus.copy(t.suggestion?.replacement || ""); octopus.toast("Copied", "info"); return; }
+  if (t.source === "agent" && (act === "ask" || act === "suggest" || act === "note")) {
+    const text = (S.drafts[id] || "").trim();
+    if (!text) return;
+    S.drafts[id] = "";
+    return discussFinding(t, text);
+  }
   if (act === "copy") { octopus.copy(t.messages[+el.dataset.m].text); octopus.toast("Copied", "info"); return; }
   if (act === "delete") {
     S.store.threads = S.store.threads.filter((x) => x !== t);
@@ -1811,50 +2206,307 @@ async function askClaude(t, text, mode) {
   }
 }
 
-async function runClaudeReview() {
-  if (S.reviewing || !S.mr?.files) return;
-  const mr = S.mr, store = S.store;
-  S.reviewing = true;
-  renderMainKeepScroll();
-  const prompt = `${await threadContext({ path: null })}
+/* ------------------------------------------------------------------ the reviewer agent */
 
-Review this merge request as a principal engineer. Look for bugs, risky behaviour, missing tests, security and performance problems, and unclear design. Skip style nits.
-Answer ONLY with JSON, no prose around it:
-{"summary": "3-6 sentence Markdown overview and verdict", "findings": [{"file": "path as in the diff", "line": <line number in the NEW file, or in the old file when side is "old">, "side": "new" | "old", "severity": "high" | "medium" | "low", "comment": "Markdown: the problem and how to fix it"}]}
-Give at most 12 findings, most important first. Line numbers must point at a changed or context line shown in the diff.`;
+// Every merge request's store stays the same object while the page lives, so a review that runs while another
+// merge request is open still lands in the right place.
+const liveStores = new Map(); // storeKey → store
+const pollers = new Set();
+const AGENT_BUSY = new Set(["reviewing", "applying", "pushing", "cleaning"]);
+const isCurrent = (key) => S.mr?.detail && storeKey(S.mr.pid, S.mr.iid) === key;
+
+function persistStore(key) {
+  const st = liveStores.get(key);
+  if (!st) return;
+  return octopus.storage.set(key, { ...st, threads: st.threads.map(({ pending, posting, ...t }) => t) });
+}
+
+function reviewButtonHtml() {
+  const a = S.store?.agent;
+  const busy = a && AGENT_BUSY.has(a.status);
+  const todo = S.store?.threads.filter((t) => t.source === "agent" && !t.decision && !t.done).length || 0;
+  const label = busy ? `<span class="spinner"></span> ${a.status === "reviewing" ? "Reviewing…" : "Working…"}`
+    : a && a.status !== "done" && a.status !== "error" && a.status !== "lost" ? `${I.spark} Claude review${todo ? ` <span class="count">${todo}</span>` : ""}`
+    : `${I.spark} Claude review`;
+  const primary = !a || ["done", "error", "lost"].includes(a.status);
+  return `<button class="small ${primary ? "primary" : ""}" id="claude-review" title="${primary ? "Start a Claude Code review of this merge request in a worktree of the project" : "Show the Claude review"}">${label}</button>`;
+}
+function refreshReviewButton() {
+  const b = $("#claude-review");
+  if (!b) return;
+  b.outerHTML = reviewButtonHtml();
+  $("#claude-review").onclick = onReviewButton;
+}
+function onReviewButton() {
+  const a = S.store?.agent;
+  if (!a || ["done", "error", "lost"].includes(a.status)) return startAgentReview();
+  S.sideTab = "claude";
+  S.sideMode = "notes";
+  if (!S.sideOpen) setSide(true); else renderSide();
+}
+
+// Something the user sees changed: redraw what shows it (only if it's the merge request on screen).
+function agentChanged(key) {
+  if (!isCurrent(key)) return;
+  renderSide();
+  markThreads();
+  refreshReviewButton();
+}
+function agentActivity(key) {
+  if (!isCurrent(key)) return;
+  const a = S.store.agent;
+  const el = $("#agent-activity");
+  if (el) el.textContent = a.activity || "";
+  const t = $("#agent-elapsed");
+  if (t) t.textContent = ago(a.status === "reviewing" ? a.startedAt : a.stepAt || a.startedAt);
+}
+
+function ensurePoll(key) {
+  if (pollers.has(key)) return;
+  pollers.add(key);
+  setTimeout(() => pollAgent(key), 1200);
+}
+
+async function pollAgent(key) {
+  const store = liveStores.get(key);
+  const a = store?.agent;
+  if (!a?.termId || !a.expect) { pollers.delete(key); return; }
+  let res;
   try {
-    const out = await octopus.claude.ask(prompt, S.settings.model ? { model: S.settings.model } : {});
-    const json = JSON.parse(out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1));
-    store.review = { summary: json.summary, at: Date.now() };
-    for (const fd of (json.findings || []).reverse()) {
-      const f = mr.files.find((x) => x.path === fd.file) || mr.files.find((x) => x.path.endsWith(fd.file));
-      let row = null;
-      if (f) {
-        const idx = f.rows.findIndex((r) => r.t !== "hunk" && (fd.side === "old" ? r.o === fd.line : r.n === fd.line));
-        if (idx >= 0) row = f.rows[idx];
-      }
-      store.threads.unshift({
-        ...newThread(null), source: "review", severity: fd.severity,
-        path: f?.path || null, oldPath: f?.oldPath || null,
-        start: row ? { o: row.o, n: row.n } : null,
-        end: row ? { o: row.o, n: row.n, t: row.t } : null,
-        lineLabel: row ? (row.n != null ? `L${row.n}` : `old L${row.o}`) : fd.line ? `L${fd.line}?` : "",
-        code: row ? [{ t: row.t, o: row.o, n: row.n, s: row.s }] : [],
-        messages: [{ role: "me", text: fd.comment, at: Date.now() }],
-      });
-    }
-    await octopus.storage.set(storeKey(mr.pid, mr.iid), { ...store, threads: store.threads.map(({ pending, posting, ...t }) => t) });
-    octopus.toast(`Claude review: ${(json.findings || []).length} findings`, "success");
+    res = await octopus.claude.messages(a.termId, { cursor: a.cursor || 0 });
   } catch (e) {
-    octopus.toast(`Claude review failed: ${e.message}`, "error");
+    pollers.delete(key);
+    Object.assign(a, { status: "lost", expect: null, error: `The Claude Code session isn't there any more (${e.message}).` });
+    store.threads.forEach((t) => (t.pending = false));
+    await persistStore(key);
+    return agentChanged(key);
   }
-  S.reviewing = false;
-  if (S.mr === mr) { renderMainKeepScroll(); renderSide(); renderLeft(); }
+  const before = a.status;
+  if (res.reset) a.buf = "";
+  if (res.conversation) a.conversation = res.conversation;
+  a.cursor = res.cursor;
+  let act = null;
+  for (const m of res.messages || []) {
+    if (m.kind === "tool") act = `${m.name || "tool"}${m.text ? ` · ${m.text}` : ""}`;
+    else if (m.kind === "text") { a.buf = `${a.buf || ""}\n${m.text}`; act = m.text; }
+  }
+  if (act) a.activity = act.replace(/\s+/g, " ").slice(0, 220);
+  let big = false;
+  if (res.state === "working") { a.sawWorking = true; if (a.stalled) { a.stalled = false; big = true; } }
+  if (handleAgentOutput(key, store, a)) big = true;
+  else if (a.expect && (res.state === "waiting" || (a.sawWorking && res.state === "idle"))) {
+    // Done with its turn, without the block: a discussion reply is its text; otherwise it needs the user.
+    if (a.expect.startsWith("reply:") && res.state === "idle" && a.buf?.trim()) big = finishReply(store, a, { reply: a.buf.trim() });
+    else if (!a.stalled) { a.stalled = true; big = true; }
+  }
+  if (res.state === "ended" && a.expect) {
+    Object.assign(a, { status: "lost", expect: null, error: "The Claude Code session ended." });
+    big = true;
+  }
+  if (big || res.messages?.length) await persistStore(key);
+  if (big || a.status !== before) agentChanged(key); else agentActivity(key);
+  if (a.expect) setTimeout(() => pollAgent(key), 2500); else pollers.delete(key);
+}
+
+function handleAgentOutput(key, store, a) {
+  const buf = a.buf || "";
+  if (a.expect === "review") {
+    const b = extractBlock(buf, "REVIEW_JSON");
+    if (!b || !Array.isArray(b.findings)) return false;
+    if (isCurrent(key)) addFindings(store, S.mr.files, b); else a.rawReview = b;
+    Object.assign(a, { status: "ready", expect: null, buf: "", stalled: false, summary: String(b.summary || ""), finishedAt: Date.now() });
+    octopus.toast(`Claude review: ${b.findings.length} comment${b.findings.length === 1 ? "" : "s"} to look at`, "success");
+    return true;
+  }
+  if (a.expect?.startsWith("reply:")) {
+    const b = extractBlock(buf, "REPLY_JSON");
+    return b ? finishReply(store, a, b) : false;
+  }
+  if (a.expect === "apply") {
+    const b = extractBlock(buf, "APPLY_JSON");
+    if (!b) return false;
+    Object.assign(a, { status: "applied", expect: null, buf: "", stalled: false, commit: b, pushError: null, finishedAt: Date.now() });
+    octopus.toast("Changes committed in the worktree", "success");
+    return true;
+  }
+  if (a.expect === "push") {
+    const b = extractBlock(buf, "PUSH_JSON");
+    if (!b) return false;
+    Object.assign(a, { status: b.ok ? "pushed" : "applied", expect: null, buf: "", stalled: false, pushError: b.ok ? null : String(b.output || "rejected") });
+    if (b.ok) {
+      octopus.toast("Pushed", "success");
+      const [, pid, iid] = key.split(":");
+      if (isCurrent(key)) setTimeout(() => openMR(+pid || pid, +iid), 1500); // the diff with the new commit
+    }
+    return true;
+  }
+  if (a.expect === "cleanup") {
+    const b = extractBlock(buf, "CLEANUP_JSON");
+    if (!b) return false;
+    const term = a.termId;
+    Object.assign(a, { status: "done", expect: null, buf: "", stalled: false, termId: null });
+    octopus.terminals.close(term).catch(() => {});
+    return true;
+  }
+  return false;
+}
+
+function finishReply(store, a, b) {
+  const t = store.threads.find((x) => x.id === a.expect.slice(6));
+  if (t) {
+    t.pending = false;
+    t.messages.push({ role: "claude", text: String(b.reply || ""), at: Date.now() });
+    if (b.suggestion && typeof b.suggestion === "object" && typeof b.suggestion.replacement === "string") t.suggestion = b.suggestion;
+    else if (b.suggestion === null) t.suggestion = null;
+  }
+  Object.assign(a, { expect: null, buf: "", stalled: false });
+  return true;
+}
+
+// The agent's findings, as threads pinned to their lines when the lines are in the diff.
+function addFindings(store, files, b) {
+  store.threads = store.threads.filter((t) => t.source !== "agent");
+  b.findings.forEach((fd, k) => {
+    const file = String(fd.file || "").replace(/^\.?\//, "");
+    const f = files.find((x) => x.path === file) || files.find((x) => file && (x.path.endsWith(`/${file}`) || file.endsWith(`/${x.path}`)));
+    const lo = Number(fd.line) || null;
+    const hi = Number(fd.endLine) || lo;
+    const rows = f && lo ? f.rows.filter((r) => r.t !== "hunk" && r.n != null && r.n >= lo && r.n <= hi) : [];
+    const first = rows[0], last = rows[rows.length - 1];
+    const sug = fd.suggestion && typeof fd.suggestion === "object" && typeof fd.suggestion.replacement === "string" ? fd.suggestion : null;
+    store.threads.push({
+      id: uid(), fid: String(fd.id || `f${k + 1}`), source: "agent",
+      severity: ["high", "medium", "low"].includes(fd.severity) ? fd.severity : "low",
+      category: String(fd.category || ""), title: String(fd.title || ""),
+      path: f?.path || file || null, oldPath: f?.oldPath || null,
+      start: first ? { o: first.o, n: first.n } : null,
+      end: last ? { o: last.o, n: last.n, t: last.t } : null,
+      lineLabel: lo ? (hi !== lo ? `L${lo}–${hi}` : `L${lo}`) : "",
+      code: rows.map((r) => ({ t: r.t, o: r.o, n: r.n, s: r.s })), quote: "",
+      messages: [{ role: "claude", text: String(fd.comment || ""), at: Date.now() }],
+      suggestion: sug, decision: null, status: "open", createdAt: Date.now(),
+    });
+  });
+}
+
+async function startAgentReview() {
+  const mr = S.mr;
+  if (!mr?.detail) return;
+  const d = mr.detail;
+  const key = storeKey(mr.pid, mr.iid);
+  const store = S.store;
+  const projectId = mrOctoProject();
+  if (!projectId) return octopus.toast("Link this GitLab project to an Octopus project first: pick it in the Project tab", "error");
+  const old = store.agent;
+  if (old?.termId && !["done", "error", "lost"].includes(old.status)) octopus.terminals.close(old.termId).catch(() => {});
+  const glPath = d.references?.full?.split("!")[0] || String(mr.pid);
+  const worktree = old?.worktree || worktreeDir(glPath, d.iid);
+  const prof = await loadProfile();
+  if (prof.error) octopus.toast(`Using the default profile: ${prof.error}`, "error");
+  const profile = prof.text || "";
+  const existing = [
+    ...store.threads.filter((t) => !isAI(t) && t.status !== "resolved" && t.messages.length).map((t) => `  - ${t.path || "MR"} ${t.lineLabel || ""} (me): ${(t.messages[0].text || "").replace(/\s+/g, " ").slice(0, 160)}`),
+    ...mr.discussions.filter((x) => x.notes?.[0] && !x.notes[0].system).map((x) => {
+      const n = x.notes[0], p = n.position;
+      return `  - ${p ? `${p.new_path} L${p.new_line ?? p.old_line}` : "MR"} (@${n.author?.username}): ${n.body.replace(/\s+/g, " ").slice(0, 160)}`;
+    }),
+  ].slice(0, 60).join("\n");
+  store.threads = store.threads.filter((t) => t.source !== "agent");
+  const a = (store.agent = { status: "reviewing", expect: "review", startedAt: Date.now(), projectId, worktree, cursor: 0, buf: "", activity: "Opening a Claude Code session in the project…" });
+  S.sideTab = "claude";
+  S.claudeFilter = "all";
+  S.activeThread = null;
+  await persistStore(key);
+  if (!S.sideOpen) setSide(true);
+  agentChanged(key);
+  renderLeft();
+  try {
+    a.termId = await octopus.claude.open(reviewPrompt({ mr: d, glPath, worktree, profile, settings: S.settings, existing }), { projectId, title: `Review !${d.iid}`, background: true });
+  } catch (e) {
+    Object.assign(a, { status: "error", expect: null, error: e.message });
+  }
+  await persistStore(key);
+  agentChanged(key);
+  if (a.expect) ensurePoll(key);
+}
+
+// A message to the agent's session, waiting for the block that answers it.
+async function sendToAgent(key, status, expect, text, activity) {
+  const a = liveStores.get(key)?.agent;
+  if (!a?.termId) return false;
+  const prev = a.status;
+  Object.assign(a, { status, expect, buf: "", sawWorking: false, stalled: false, activity, stepAt: Date.now() });
+  await persistStore(key);
+  agentChanged(key);
+  try {
+    await octopus.claude.send(a.termId, text);
+  } catch (e) {
+    Object.assign(a, { status: prev, expect: null });
+    octopus.toast(e.message, "error");
+    await persistStore(key);
+    agentChanged(key);
+    return false;
+  }
+  ensurePoll(key);
+  return true;
+}
+
+async function discussFinding(t, text) {
+  const key = storeKey(S.mr.pid, S.mr.iid);
+  const a = S.store.agent;
+  t.messages.push({ role: "me", text, at: Date.now() });
+  if (!a?.termId || a.status !== "ready") {
+    // No live session: an answer from the diff alone.
+    await saveStore();
+    return askClaude(t, text, "ask");
+  }
+  if (a.expect) { t.messages.pop(); return octopus.toast("Claude is still answering another comment", "error"); }
+  t.pending = true;
+  const ok = await sendToAgent(key, "ready", `reply:${t.id}`, discussPrompt(t, text), "Answering…");
+  if (!ok) { t.pending = false; afterThreadsChanged(); }
+}
+
+async function applyAgent() {
+  const key = storeKey(S.mr.pid, S.mr.iid);
+  const found = S.store.threads.filter((t) => t.source === "agent");
+  const kept = found.filter((t) => t.decision === "keep" && !t.done);
+  const discarded = found.filter((t) => t.decision !== "keep" || t.done).map((t) => t.fid);
+  const mine = S.includeMine ? fixableThreads() : [];
+  if (!kept.length && !mine.length) return;
+  S.store.agent.applied = { kept: kept.map((t) => t.id), mine: mine.map((t) => t.id) };
+  await sendToAgent(key, "applying", "apply", applyPrompt({ mr: S.mr.detail, kept, discarded, mine, settings: S.settings }), "Sending the changes to apply…");
+}
+
+async function agentAct(act) {
+  const key = storeKey(S.mr.pid, S.mr.iid);
+  const a = S.store.agent;
+  if (act === "start") return startAgentReview();
+  if (act === "settings") { S.settingsSection = "agent"; return showSettings(); }
+  if (act === "show") return a?.termId && octopus.terminals.reveal(a.termId).catch((e) => octopus.toast(e.message, "error"));
+  if (act === "stop") {
+    if (a?.termId) octopus.terminals.close(a.termId).catch(() => {});
+    Object.assign(a, { status: "done", expect: null, termId: null });
+    S.store.threads = S.store.threads.filter((t) => t.source !== "agent");
+    await persistStore(key);
+    return agentChanged(key);
+  }
+  if (act === "push") return sendToAgent(key, "pushing", "push", pushPrompt(S.mr.detail), "Pushing…");
+  if (act === "cleanup") return sendToAgent(key, "cleaning", "cleanup", cleanupPrompt(a.worktree), "Removing the worktree…");
 }
 
 /* ------------------------------------------------------------------ GitLab write / fix */
 
 function composePost(t) {
+  if (t.source === "agent") {
+    let text = t.messages[0]?.text || "";
+    const s = t.suggestion;
+    if (s && typeof s.replacement === "string" && t.end?.n != null) {
+      const above = s.startLine ? t.end.n - s.startLine : t.code.filter((r) => r.t !== "del").length - 1;
+      const below = s.endLine ? s.endLine - t.end.n : 0;
+      if (above >= 0 && below >= 0) text += `\n\n\`\`\`suggestion:-${above}+${below}\n${s.replacement.replace(/\n$/, "")}\n\`\`\``;
+    }
+    return text.trim();
+  }
   const mine = t.messages.filter((m) => m.role === "me").map((m) => m.text);
   const lastClaude = [...t.messages].reverse().find((m) => m.role === "claude")?.text || "";
   let text = mine[0] || "";
@@ -1908,12 +2560,53 @@ Review thread:
 ${conv}
 
 Make the change, run the relevant tests, and show me the diff. Do not commit or push until I say so.`;
-  const glPath = d.references?.full?.split("!")[0];
-  const projectId = S.projects.find((p) => S.mapping[p.id] && S.mapping[p.id] === glPath)?.id || (S.scope === "project" ? S.octoId : null);
+  await openFixSession(prompt, `Review fix !${d.iid}`);
+}
+
+// The Octopus project linked to the merge request's GitLab project.
+function mrOctoProject() {
+  const glPath = S.mr.detail.references?.full?.split("!")[0];
+  return S.projects.find((p) => S.mapping[p.id] && S.mapping[p.id] === glPath)?.id || (S.scope === "project" ? S.octoId : null);
+}
+async function openFixSession(prompt, title) {
+  const projectId = mrOctoProject();
   if (!projectId) return octopus.toast("Open this project from the Project tab first, so it is linked to an Octopus project", "error");
   try {
-    await octopus.claude.open(prompt, { projectId, title: `Review fix !${d.iid}` });
+    await octopus.claude.open(prompt, { projectId, title });
   } catch (e) { octopus.toast(e.message, "error"); }
+}
+
+// Open notes worth handing to Claude: not resolved, and not a bare highlight.
+function fixableThreads() {
+  return (S.store?.threads || []).filter((t) => !isAI(t) && t.status !== "resolved" && t.messages.some((m) => m.role !== "error"));
+}
+
+async function fixAllInTerminal() {
+  const d = S.mr.detail;
+  const order = new Map(S.mr.files.map((f, i) => [f.path, i]));
+  const list = fixableThreads().sort((a, b) =>
+    ((a.path ? order.get(a.path) ?? 1e9 : -1) - (b.path ? order.get(b.path) ?? 1e9 : -1))
+    || ((a.end?.n ?? a.end?.o ?? 0) - (b.end?.n ?? b.end?.o ?? 0)));
+  if (!list.length) return;
+  const notes = list.map((t, i) => {
+    const conv = t.messages.filter((m) => m.role !== "error").map((m) => `${m.role === "claude" ? "Claude" : "Reviewer"}: ${m.text}`).join("\n\n");
+    const where = t.path ? `${t.path}${t.lineLabel ? ` ${t.lineLabel}` : ""}` : "Whole merge request";
+    const code = t.code?.length
+      ? `\nSelected lines ("+" added, "-" removed, " " unchanged; line numbers of the new file, of the old one for removed lines):\n\`\`\`\n${t.code.map((r) => `${{ add: "+", del: "-", ctx: " " }[r.t]}${String(r.n ?? r.o).padStart(5)} ${r.s}`).join("\n")}\n\`\`\``
+      : "";
+    const quote = t.quote?.trim() && t.code?.length && t.quote.trim() !== t.code.map((r) => r.s).join("\n").trim() ? `\nWithin them, the reviewer highlighted exactly: \`${t.quote.trim().slice(0, 500)}\`` : "";
+    return `### ${i + 1}. ${where}${t.source === "review" ? ` (Claude review, ${t.severity || "note"})` : ""}${code}${quote}\n\n${conv}`;
+  }).join("\n\n---\n\n");
+  const prompt = `Address my code review notes on merge request !${d.iid} "${d.title}" (${d.web_url}).
+First make sure you are on the MR branch: git fetch, then check out "${d.source_branch}" (stop and tell me if the working tree has uncommitted changes).
+
+There are ${list.length} notes below, each with its file, the lines I selected and the conversation about them. For each one:
+1. Check whether the note is right, reading the surrounding code. If you disagree, or it needs a decision from me, say so and skip it.
+2. Otherwise make the change.
+Then run the relevant tests, and end with a short summary: one line per note (done / skipped and why) and the diff. Do not commit or push until I say so.
+
+${notes}`;
+  await openFixSession(prompt, `Review fixes !${d.iid} (${list.length})`);
 }
 
 /* ------------------------------------------------------------------ settings */
@@ -1931,18 +2624,69 @@ const SAMPLE = `@@ -12,7 +12,8 @@ class BookingService(
      }
 `;
 
+/* ------------------------------------------------------------------ settings: sections on the left */
+
+const SET_SECTIONS = [
+  ["agent", "Reviewer agent", "spark"],
+  ["editor", "Editor", "type"],
+  ["review", "Review", "comment"],
+  ["claude", "Claude", "chat"],
+  ["gitlab", "GitLab", "gitlab"],
+];
+
 function showSettings(message) {
   S.inSettings = true;
-  const s = S.settings;
+  if (message) S.settingsSection = "gitlab";
+  if (!SET_SECTIONS.some(([k]) => k === S.settingsSection)) S.settingsSection = "agent";
   $("#app").classList.add("side-closed");
-  const row = (label, desc, control) => `<div class="set-row"><div class="set-text"><div class="set-label">${label}</div>${desc ? `<div class="set-desc">${desc}</div>` : ""}</div><div class="set-control">${control}</div></div>`;
-  const { seg, toggle } = ctl;
+  applySettings();
   $("#main").innerHTML = `
     <div class="bar"><span class="bar-title">Settings</span><span class="spacer"></span>${S.me ? `<button class="small primary" id="s-done">Done</button>` : ""}</div>
-    <div class="settings">
-      ${message ? `<div class="set-error">${esc(message)}</div>` : ""}
-      <div class="set-section">Editor</div>
-      ${row("Theme", "The colours of the code, independent of Octopus's theme.", seg("editorTheme", THEMES))}
+    <div class="settings-wrap">
+      <nav class="set-nav">${SET_SECTIONS.map(([k, label, icon]) => `<button class="${S.settingsSection === k ? "on" : ""} ${k === "agent" ? "featured" : ""}" data-sec="${k}">${I[icon] || ""}<span>${label}</span></button>`).join("")}</nav>
+      <div class="settings" id="set-page"></div>
+    </div>`;
+  $("#s-done")?.addEventListener("click", () => { S.inSettings = false; applySettings(); renderAll(); });
+  $$(".set-nav [data-sec]").forEach((b) => (b.onclick = () => {
+    S.settingsSection = b.dataset.sec;
+    $$(".set-nav [data-sec]").forEach((x) => x.classList.toggle("on", x === b));
+    renderSettingsSection();
+  }));
+  renderSettingsSection(message);
+}
+
+function renderSettingsSection(message) {
+  const page = $("#set-page");
+  if (!page) return;
+  const s = S.settings;
+  const row = (label, desc, control) => `<div class="set-row"><div class="set-text"><div class="set-label">${label}</div>${desc ? `<div class="set-desc">${desc}</div>` : ""}</div><div class="set-control">${control}</div></div>`;
+  const { seg, toggle } = ctl;
+  const head = (title, desc) => `<div class="set-head"><div class="set-title">${title}</div>${desc ? `<div class="set-desc">${desc}</div>` : ""}</div>`;
+  const sec = S.settingsSection;
+  let html = "";
+  if (sec === "agent") {
+    html = `
+      <div class="agent-hero">
+        <div class="hero-ic">${I.spark}</div>
+        <div class="hero-t">
+          <div class="hero-title">Code reviewer agent</div>
+          <div class="hero-desc">The Claude Code agent behind <b>Claude review</b>: it checks out the merge request in a worktree of the project, reads the code around the changes and leaves comments in Review notes. What it looks for and how it writes is in its profile, a Markdown file you own.</div>
+        </div>
+      </div>
+      <div class="af-bar" id="af-bar"><span class="spinner"></span><span class="faint">Loading the profile…</span></div>
+      <div class="ae" id="ae">
+        <div class="ae-h"><span class="ae-tab">${I.edit} Edit</span><span class="spacer"></span><span class="faint" id="ae-state"></span></div>
+        <div class="ae-b"><textarea id="ae-text" spellcheck="false" disabled placeholder="Loading…"></textarea></div>
+      </div>
+      <div class="set-sub">Behaviour</div>
+      ${row("Comment from severity", "Lower ones are left out.", seg("reviewMin", [["low", "Low"], ["medium", "Medium"], ["high", "High"]]))}
+      ${row("At most", "Comments in one review.", seg("reviewMax", [[10, "10"], [20, "20"], [40, "40"], [0, "Unlimited"]]))}
+      ${row("Run the tests", "During the review, and before committing what you apply.", toggle("reviewTests"))}
+      <div class="set-sub">Rules of the repository</div>
+      <div class="set-note">When the repository has <code>.claude/agents/code-reviewer.md</code>, <code>REVIEW.md</code> or <code>CONTRIBUTING.md</code>, the agent follows them too, and they win when they disagree with this profile: the place for what the whole team shares. This profile is yours, on this Mac.</div>`;
+  } else if (sec === "editor") {
+    html = `${head("Editor", "How the code of the diff looks. Its theme is independent of Octopus's.")}
+      ${row("Theme", "The colours of the code.", seg("editorTheme", THEMES))}
       ${row("View", "Changes in one column, or the old and new version side by side.", seg("view", VIEWS))}
       ${row("Font size", "", ctl.size())}
       ${row("Line spacing", "", seg("lineHeight", SPACING))}
@@ -1951,30 +2695,181 @@ function showSettings(message) {
       ${row("Wrap long lines", "Off: a long line scrolls sideways.", toggle("wrap"))}
       ${row("Syntax colours", "", toggle("syntax"))}
       ${row("Highlight changed words", "Inside a changed line, the words that differ.", toggle("wordDiff"))}
-      <div class="set-preview" id="preview"></div>
-      <div class="set-section">Review</div>
-      ${row("GitLab comments in the diff", "Show the merge request's discussions under their lines.", toggle("showGitlab"))}
-      ${row("Fold a file when marked as viewed", "", toggle("collapseViewed"))}
-      <div class="set-section">Claude</div>
-      ${row("Model", "Used for questions, suggestions and the review.", seg("model", [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"]]))}
-      ${row("Give Claude the whole file", "Not only the diff: better answers, slower.", toggle("fullFile"))}
-      <div class="set-section">GitLab</div>
+      <div class="set-sub">Preview</div>
+      <div id="preview-theme" class="preview-theme"><div class="set-preview" id="preview"></div></div>`;
+  } else if (sec === "review") {
+    html = `${head("Review", "")}
+      ${row("GitLab comments in the diff", "Show the merge request's discussions under their lines (closed: open them from the avatar on the line number).", toggle("showGitlab"))}
+      ${row("Fold a file when marked as viewed", "", toggle("collapseViewed"))}`;
+  } else if (sec === "claude") {
+    html = `${head("Claude", "Questions and suggestions on your notes. The reviewer agent uses the project's Claude Code instead.")}
+      ${row("Model", "", seg("model", [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"]]))}
+      ${row("Give Claude the whole file", "Not only the diff: better answers, slower.", toggle("fullFile"))}`;
+  } else {
+    html = `${head("GitLab", "")}
+      ${message ? `<div class="set-error">${esc(message)}</div>` : ""}
       ${row("URL", "", `<input type="text" id="s-url" value="${esc(s.url)}"/>`)}
       ${row("Access token", `Scope <code>api</code> (or <code>read_api</code> to only read), kept in Octopus's storage for this extension. <a data-url="${esc(s.url)}/-/user_settings/personal_access_tokens">Create one</a>`, `<input type="password" id="s-token" value="${esc(s.token)}" placeholder="glpat-…"/>`)}
-      <div class="set-row"><div class="set-text">${S.me ? `<span class="hint">Signed in as ${esc(S.me.username)}</span>` : ""}</div><div class="set-control"><button class="small" id="s-connect">${S.me ? "Reconnect" : "Connect"}</button></div></div>
-    </div>`;
-  bindLinks($("#main"));
-  renderPreview();
-  $("#s-done")?.addEventListener("click", () => { S.inSettings = false; renderAll(); });
-  bindSetControls($(".settings"), () => renderPreview());
-  $("#s-connect").onclick = async () => {
+      <div class="set-row"><div class="set-text">${S.me ? `<span class="hint">Signed in as ${esc(S.me.username)}</span>` : ""}</div><div class="set-control"><button class="small" id="s-connect">${S.me ? "Reconnect" : "Connect"}</button></div></div>`;
+  }
+  page.innerHTML = html;
+  page.scrollTop = 0;
+  bindLinks(page);
+  bindSetControls(page, () => renderPreview());
+  if (sec === "editor") { applySettings(); renderPreview(); }
+  if (sec === "agent") bindAgentEditor();
+  $("#s-connect")?.addEventListener("click", async () => {
     S.settings = { ...S.settings, url: $("#s-url").value.trim().replace(/\/+$/, ""), token: $("#s-token").value.trim() };
     await octopus.storage.set("settings", S.settings);
     S.me = null;
     S.inSettings = false;
+    applySettings();
     $("#main").innerHTML = `<div class="center"><span class="spinner"></span> Connecting…</div>`;
     connect();
+  });
+}
+
+/* ---- the reviewer agent's profile: a file kept by the helper (agent-server.py), outside this folder */
+
+const DOCS_PROFILE = "code-review/reviewer-agent.md"; // in a project's documentation folder, to edit it in Octopus
+const AGENT_HOST = "http://127.0.0.1:39217"; // as in manifest.json (permissions.http and the helper's command)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function agentApi(path, { method = "GET", body } = {}) {
+  const go = () => octopus.http.fetch(`${AGENT_HOST}${path}`, { method, ...(body ? { body } : {}), timeoutMs: 8000 });
+  let res = null;
+  try { res = await go(); } catch {
+    // Not running: start it (the first time Octopus asks the user to allow it), then wait for it to listen.
+    try { await octopus.helpers.start("agent"); } catch (e) { throw new Error(`The profile helper can't start: ${e.message}`); }
+    for (let i = 0; i < 20 && !res; i++) { await sleep(250); try { res = await go(); } catch {} }
+    if (!res) throw new Error("The profile helper didn't answer (is python3 installed?)");
+  }
+  let j = null;
+  try { j = await res.json(); } catch {}
+  // Something else listening on the port answers too: only this helper says it's "code-review".
+  if (path === "/agent" && method === "GET" && j?.app !== "code-review") {
+    throw new Error(`Another program answers on ${AGENT_HOST.replace("http://", "")}, not the profile helper. Change the port in manifest.json and app.js.`);
+  }
+  if (!res.ok) throw new Error(j?.error || `Profile helper: HTTP ${res.status}`);
+  return j;
+}
+
+// The profile as it is now; the extension's default when the helper isn't there.
+async function loadProfile() {
+  try {
+    const info = await agentApi("/agent");
+    // Moving to the file: a profile edited in the earlier version (kept in storage) becomes the file.
+    const old = await octopus.storage.get("reviewerProfile");
+    if (old) {
+      if (info.isDefault) { await agentApi("/agent", { method: "PUT", body: { text: old } }); info.text = old; info.isDefault = false; }
+      await octopus.storage.set("reviewerProfile", null);
+    }
+    return info;
+  } catch (e) {
+    return { error: e.message, text: (await octopus.storage.get("reviewerProfile")) || (await defaultProfile()) };
+  }
+}
+
+let aeWatch = 0;
+async function bindAgentEditor() {
+  clearInterval(aeWatch);
+  const ta = $("#ae-text"), st = $("#ae-state"), bar = $("#af-bar");
+  if (!ta) return;
+  let info = await loadProfile();
+  if (!$("#ae-text")) return;
+  let dirty = false, timer = 0;
+  const home = (p) => (p || "").replace(/^\/Users\/[^/]+/, "~");
+  const drawBar = () => {
+    if (info.error) {
+      bar.innerHTML = `<span class="af-err">${I.warn}<span>${esc(info.error)}</span></span><span class="spacer"></span><button class="small" id="af-retry">Try again</button>`;
+      $("#af-retry").onclick = () => bindAgentEditor();
+      return;
+    }
+    // Where the file is: in Octopus's home, or in the documentation folder of a project (Octopus's Documentation).
+    const inProject = info.custom ? S.projects.find((p) => info.path.startsWith(`${p.path.replace(/\/+$/, "")}/`)) : null;
+    const docsProject = S.projects.find((p) => p.id === (S.octoId || S.workProjectId));
+    const where = inProject
+      ? `<span class="af-where">${I.folder}<b>${esc(inProject.name)}</b><span class="faint">· Documentation</span></span><span class="mono faint" title="${esc(info.path)}">${esc(info.path.slice(inProject.path.replace(/\/+$/, "").length + 1))}</span>`
+      : `<span class="mono" title="${esc(info.path)}">${esc(home(info.path))}</span>`;
+    const items = [...(info.editors || []).map((e) => [e.id, e.name]), ["default", "Default app"]];
+    bar.innerHTML = `<span class="af-file">${I.file}${where}${info.isDefault ? `<span class="badge">default</span>` : ""}</span>
+      <span class="spacer"></span>
+      ${info.custom ? `<button class="link" id="af-home" title="Keep the profile in ${esc(home(info.home))} again">Move back</button>` : ""}
+      ${docsProject ? `<button class="small primary" data-open="octopus" title="Open it in the Documentation of ${esc(docsProject.name)}">${I.book} Open in Octopus</button>` : ""}
+      <div class="af-open-wrap"><button class="small" id="af-open" title="Open it in another editor">Others <span class="pp-chev">▾</span></button>
+        <div class="menu af-menu" id="af-menu" hidden>${items.map(([id, label]) => `<button data-open="${esc(id)}">${I.ext}<span>${esc(label)}</span></button>`).join("")}</div></div>
+      <button class="icon-btn" id="af-reveal" title="Show in Finder">${I.folder}</button>
+      <button class="small ghost" id="af-reset" ${info.isDefault ? "disabled" : ""} title="Replace it with the default profile">Reset</button>`;
+    const menu = $("#af-menu");
+    const closeMenu = () => { menu.hidden = true; document.removeEventListener("mousedown", outside, true); };
+    const outside = (e) => { if (!e.target.closest(".af-open-wrap")) closeMenu(); };
+    $("#af-open").onclick = () => { menu.hidden = !menu.hidden; if (!menu.hidden) document.addEventListener("mousedown", outside, true); };
+    const open = async (editor) => {
+      closeMenu();
+      try {
+        if (editor === "octopus") return await openInOctopus(docsProject);
+        await agentApi("/agent/open", { method: "POST", body: { editor } });
+      } catch (e) { octopus.toast(e.message, "error"); }
+    };
+    $$("[data-open]", bar).forEach((b) => (b.onclick = () => open(b.dataset.open)));
+    $("#af-home")?.addEventListener("click", async () => {
+      try { info = { ...info, ...(await agentApi("/agent/location", { method: "POST", body: { path: null } })) }; drawBar(); st.textContent = `Back in ${home(info.home)}`; }
+      catch (e) { octopus.toast(e.message, "error"); }
+    });
+    $("#af-reveal").onclick = () => agentApi("/agent/reveal", { method: "POST", body: {} }).catch((e) => octopus.toast(e.message, "error"));
+    $("#af-reset").onclick = async () => {
+      try { info = { ...info, ...(await agentApi("/agent/reset", { method: "POST", body: {} })) }; ta.value = info.text; dirty = false; drawBar(); st.textContent = "Back to the default profile"; }
+      catch (e) { octopus.toast(e.message, "error"); }
+    };
   };
+  // Octopus's Documentation opens files of a project's documentation folder: the profile moves there (the helper
+  // follows it), so what's edited in Octopus is the profile itself.
+  const openInOctopus = async (project) => {
+    if (!project) throw new Error("Pick a project first");
+    const root = `${project.path.replace(/\/+$/, "")}/`;
+    let rel;
+    if (info.custom && info.path.startsWith(root)) rel = info.path.slice(root.length);
+    else {
+      if (dirty) { clearTimeout(timer); await agentApi("/agent", { method: "PUT", body: { text: ta.value } }); dirty = false; }
+      rel = await octopus.docs.write(DOCS_PROFILE, ta.value, { projectId: project.id, overwrite: true });
+      info = { ...info, ...(await agentApi("/agent/location", { method: "POST", body: { path: root + rel } })) };
+      drawBar();
+      st.textContent = `Moved to the documentation of ${project.name}`;
+    }
+    await octopus.docs.open(rel, { projectId: project.id });
+  };
+  ta.value = info.text || "";
+  ta.disabled = !!info.error;
+  drawBar();
+  st.textContent = info.error ? "Read only: the default profile" : "Saved to the file as you type";
+  ta.oninput = () => {
+    dirty = true;
+    st.textContent = "Editing…";
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const r = await agentApi("/agent", { method: "PUT", body: { text: ta.value } });
+        info.mtime = r.mtime;
+        dirty = false;
+        if (info.isDefault) { info.isDefault = false; drawBar(); }
+        st.textContent = "Saved · used from the next review";
+      } catch (e) { st.textContent = `Not saved: ${e.message}`; }
+    }, 600);
+  };
+  ta.onkeydown = (e) => { if (e.key === "s" && e.metaKey) { e.preventDefault(); ta.oninput(); } };
+  if (info.error) return;
+  // Edited in Mido (or anywhere else): follow the file while this page is open.
+  aeWatch = setInterval(async () => {
+    if (!$("#ae-text") || !S.inSettings) return clearInterval(aeWatch);
+    let now;
+    try { now = await agentApi("/agent"); } catch { return; }
+    if (now.mtime === info.mtime) return;
+    if (dirty) { st.innerHTML = `Changed in another editor · <button class="link" id="ae-reload">Load it</button>`; $("#ae-reload").onclick = () => { dirty = false; info.mtime = null; }; return; }
+    info = now;
+    ta.value = now.text;
+    drawBar();
+    st.textContent = "Updated from the file";
+  }, 2000);
 }
 
 // A small diff drawn with the current settings, to see them.
@@ -1984,6 +2879,311 @@ function renderPreview() {
   const f = normalizeFile({ old_path: "BookingService.kt", new_path: "BookingService.kt", diff: SAMPLE });
   prepare(f);
   box.innerHTML = `<div class="set-preview-h">Preview</div><div id="preview-diffs" class="${S.settings.wrap ? "wrap" : "nowrap"}"><div class="file"><div class="file-b">${S.settings.view === "split" ? splitTable(f) : unifiedTable(f)}</div></div></div>`;
+}
+
+/* ------------------------------------------------------------------ search in the changes */
+
+// Every match in the lines of the diff (old and new), counted in the order of the files and their lines.
+const MAX_HITS = 5000;
+function findHits() {
+  const F = S.find;
+  const sig = `${F.q}\u0000${F.cs}\u0000${F.rx}`;
+  if (F.files === S.mr?.files && F.sig === sig) return F.hits;
+  F.files = S.mr?.files || null;
+  F.sig = sig;
+  F.hits = [];
+  F.byFile = new Map();
+  F.cur = -1;
+  const re = findRe();
+  if (!re || !F.files) return F.hits;
+  F.files.forEach((f, fi) => {
+    if (f.tooLarge) return;
+    f.rows.forEach((r, i) => {
+      if (r.t === "hunk" || !r.s) return;
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(r.s)) && F.hits.length < MAX_HITS) {
+        if (!m[0].length) { re.lastIndex++; continue; } // a pattern that matches nothing (^, a*) marks nothing
+        const h = { k: F.hits.length, fi, i, at: m.index, len: m[0].length };
+        F.hits.push(h);
+        if (!F.byFile.has(fi)) F.byFile.set(fi, new Map());
+        const rows = F.byFile.get(fi);
+        if (!rows.has(i)) rows.set(i, []);
+        rows.get(i).push(h);
+      }
+    });
+  });
+  return F.hits;
+}
+
+// The search as a RegExp: the text as it is, or (.*) a regular expression; null when there's none or it's invalid.
+function findRe() {
+  const { q, cs, rx } = S.find;
+  S.find.bad = false;
+  if (!q) return null;
+  try {
+    return new RegExp(rx ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), cs ? "g" : "gi");
+  } catch {
+    S.find.bad = true;
+    return null;
+  }
+}
+
+// Marks the matches in the drawn lines of a file (all files when `only` is null).
+function paintFind(only = null) {
+  const scope = only != null ? $(`#file-${only}`) : $("#diffs");
+  if (!scope) return;
+  $$("mark.fh", scope).forEach((m) => { const p = m.parentNode; m.replaceWith(...m.childNodes); p.normalize(); });
+  const hits = findHits();
+  if (!hits.length) return;
+  const re = findRe();
+  for (const [fi, rows] of S.find.byFile) {
+    if (only != null && fi !== only) continue;
+    if (!$(`#file-${fi}`)?._cells) continue;
+    for (const [i, list] of rows) {
+      for (const cell of cellsOf(fi, i)) {
+        if (!cell.classList.contains("code")) continue;
+        // The matches in what the cell shows, paired in order with those found in the line.
+        const text = cell.textContent;
+        const found = [];
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(text)) && found.length < list.length) {
+          if (!m[0].length) { re.lastIndex++; continue; }
+          found.push([m.index, m.index + m[0].length]);
+        }
+        for (let n = found.length - 1; n >= 0; n--) wrapText(cell, found[n][0], found[n][1], list[n].k);
+      }
+    }
+  }
+  markCurrent(false);
+}
+
+function wrapText(cell, start, end, k) {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let pos = 0, node;
+  while ((node = walker.nextNode())) { nodes.push([node, pos]); pos += node.data.length; }
+  for (let n = nodes.length - 1; n >= 0; n--) {
+    let [t, at] = nodes[n];
+    const a = Math.max(start, at), b = Math.min(end, at + t.data.length);
+    if (a >= b) continue;
+    if (b - at < t.data.length) t.splitText(b - at);
+    if (a - at > 0) t = t.splitText(a - at);
+    const mark = document.createElement("mark");
+    mark.className = "fh";
+    mark.dataset.k = k;
+    t.replaceWith(mark);
+    mark.append(t);
+  }
+}
+
+function markCurrent(scroll) {
+  $$("#diffs mark.fh.cur").forEach((m) => m.classList.remove("cur"));
+  $$(".fr-line.cur").forEach((m) => m.classList.remove("cur"));
+  const k = S.find.cur;
+  if (k < 0) return;
+  const marks = $$(`#diffs mark.fh[data-k="${k}"]`);
+  marks.forEach((m) => m.classList.add("cur"));
+  const h = S.find.hits[k];
+  const row = h && $(`.fr-line[data-f="${h.fi}"][data-i="${h.i}"]`);
+  if (row) { row.classList.add("cur"); if (scroll) row.scrollIntoView({ block: "nearest" }); }
+  if (scroll && marks.length) (marks.find((m) => m.offsetParent) || marks[0]).scrollIntoView({ block: "center", inline: "nearest" });
+}
+
+function gotoHit(k) {
+  const h = S.find.hits[k];
+  if (!h) return;
+  S.find.cur = k;
+  if (S.collapsed.has(h.fi)) toggleFile(h.fi);
+  renderBody(h.fi);
+  $$("#files .file-row").forEach((el) => el.classList.toggle("on", +el.dataset.f === h.fi));
+  const cell = cellsOf(h.fi, h.i).find((c) => c.classList.contains("code"));
+  if (!$(`#diffs mark.fh[data-k="${k}"]`) && cell) cell.scrollIntoView({ block: "center" });
+  markCurrent(true);
+  updateFindCount();
+}
+
+function stepFind(dir) {
+  const hits = findHits();
+  if (!hits.length) return;
+  let k = S.find.cur;
+  if (k < 0) k = dir > 0 ? firstHitInView() : firstHitInView() - 1;
+  else k += dir;
+  gotoHit((k + hits.length) % hits.length);
+}
+
+// The first match from the file at the top of the diff on.
+function firstHitInView() {
+  const diffs = $("#diffs");
+  if (!diffs) return 0;
+  const top = diffs.scrollTop;
+  const fi = $$("#diffs > .file").find((sec) => sec.offsetTop + sec.offsetHeight > top)?.dataset.f;
+  const k = S.find.hits.findIndex((h) => h.fi >= +(fi ?? 0));
+  return k < 0 ? 0 : k;
+}
+
+let findTimer = null;
+function setFindQuery(q, { jump = false } = {}) {
+  S.find.q = q;
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => {
+    findHits();
+    paintFind();
+    refreshFindLeft();
+    updateFindCount();
+    if (jump && S.find.hits.length) gotoHit(firstHitInView());
+  }, 120);
+}
+
+// The results in the left column, grouped by file: the lines that match, the match marked.
+function findResultsHtml() {
+  const hits = findHits();
+  const files = S.mr.files;
+  if (S.find.bad) return `<div class="fr-empty find-bad">Invalid regular expression.</div>`;
+  const re = findRe();
+  const byName = files.map((f, fi) => fi).filter((fi) => { re.lastIndex = 0; return !S.find.byFile.has(fi) && re.test(files[fi].path); });
+  if (!hits.length && !byName.length) return `<div class="fr-empty faint">No matches in the changes.</div>`;
+  let shown = 0;
+  const LIMIT = 600;
+  const out = [`<div class="fr-sum faint">${hits.length >= MAX_HITS ? `${MAX_HITS}+` : hits.length} match${hits.length === 1 ? "" : "es"} in ${S.find.byFile.size} file${S.find.byFile.size === 1 ? "" : "s"}</div>`];
+  for (const [fi, rows] of S.find.byFile) {
+    const f = files[fi];
+    const n = [...rows.values()].reduce((a, l) => a + l.length, 0);
+    out.push(`<div class="fr-file" data-f="${fi}" title="${esc(f.path)}"><span class="letter ${fileLetter(f)}">${fileLetter(f)}</span><span class="file-name">${esc(baseOf(f.path))}</span><span class="file-dir">${esc(dirOf(f.path))}</span><span class="spacer"></span><span class="count">${n}</span></div>`);
+    for (const [i, list] of rows) {
+      if (shown++ >= LIMIT) break;
+      const r = f.rows[i];
+      out.push(`<div class="fr-line ${r.t}" data-k="${list[0].k}" data-f="${fi}" data-i="${i}"><span class="fr-no">${r.n ?? r.o ?? ""}</span><span class="fr-sign">${r.t === "add" ? "+" : r.t === "del" ? "−" : ""}</span><span class="fr-txt">${snippet(r.s, list)}</span></div>`);
+    }
+  }
+  if (shown > LIMIT) out.push(`<div class="fr-empty faint">Only the first ${LIMIT} lines are listed: use ⌘F to go through them all.</div>`);
+  for (const fi of byName) {
+    const f = files[fi];
+    out.push(`<div class="fr-file" data-f="${fi}" title="${esc(f.path)}"><span class="letter ${fileLetter(f)}">${fileLetter(f)}</span><span class="file-name">${esc(baseOf(f.path))}</span><span class="file-dir">${esc(dirOf(f.path))}</span><span class="spacer"></span><span class="faint">name</span></div>`);
+  }
+  return out.join("");
+}
+
+// The line around its first match, the matches marked.
+function snippet(s, list) {
+  const lead = s.length - s.trimStart().length;
+  const from = Math.max(lead, list[0].at - 40);
+  const to = Math.min(s.length, from + 240);
+  let out = from > lead ? "…" : "", pos = from;
+  for (const h of list) {
+    if (h.at < pos || h.at >= to) continue;
+    out += esc(s.slice(pos, h.at)) + `<mark>${esc(s.slice(h.at, h.at + h.len))}</mark>`;
+    pos = h.at + h.len;
+  }
+  return out + esc(s.slice(pos, to));
+}
+
+function refreshFindLeft() {
+  const box = $("#files");
+  const input = $("#find-left");
+  if (input && input.value !== S.find.q) input.value = S.find.q;
+  if (!box) return;
+  box.innerHTML = S.find.q ? findResultsHtml() : filesHtml();
+  bindFiles();
+  markCurrent(false);
+}
+
+// Match case (Aa) and regular expression (.*): beside both fields, the same for both.
+const findTogglesHtml = (w) => `<span class="find-tg"><button class="icon-btn find-opt ${S.find.cs ? "on" : ""}" data-fopt="cs" id="${w}-cs" title="Match case">Aa</button><button class="icon-btn find-opt ${S.find.rx ? "on" : ""}" data-fopt="rx" id="${w}-rx" title="Use regular expression">.*</button></span>`;
+
+function bindFindOpts(root) {
+  $$("[data-fopt]", root).forEach((b) => (b.onclick = (e) => {
+    e.preventDefault();
+    const k = b.dataset.fopt;
+    S.find[k] = !S.find[k];
+    $$(`[data-fopt="${k}"]`).forEach((x) => x.classList.toggle("on", S.find[k]));
+    setFindQuery(S.find.q);
+    syncFindBox();
+  }));
+}
+
+function bindFindLeft() {
+  const input = $("#find-left");
+  if (!input) return;
+  bindFindOpts(input.parentElement);
+  input.oninput = () => { setFindQuery(input.value); syncFindBox(); };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); if (S.tab !== "changes") { S.tab = "changes"; renderLeft(); renderMain(); } stepFind(e.shiftKey ? -1 : 1); }
+    if (e.key === "Escape" && input.value) { e.preventDefault(); e.stopPropagation(); closeFind(); }
+  };
+}
+/* The ⌘F box over the diff, as in an editor: Enter / ⇧Enter (⌘G / ⇧⌘G) to go through the matches. */
+function renderFindBox() {
+  const page = $("#page");
+  if (!page) return;
+  let box = $("#findbox");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "findbox";
+    box.className = "findbox";
+    box.innerHTML = `<span class="find-ico">${I.search}</span>
+      <input id="find-q" type="text" placeholder="Find in changes" spellcheck="false" autocomplete="off" />
+      <span class="find-count" id="find-count"></span>
+      ${findTogglesHtml("b")}
+      <button class="icon-btn" id="find-prev" title="Previous match (⇧Enter)">${I.up}</button>
+      <button class="icon-btn" id="find-next" title="Next match (Enter)">${I.down}</button>
+      <button class="icon-btn" id="find-close" title="Close (Esc)">${I.close}</button>`;
+    page.append(box);
+    const q = $("#find-q", box);
+    q.oninput = () => { setFindQuery(q.value, { jump: true }); };
+    q.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); }
+    };
+    $("#find-prev", box).onclick = () => stepFind(-1);
+    $("#find-next", box).onclick = () => stepFind(1);
+    $("#find-close", box).onclick = closeFind;
+    bindFindOpts(box);
+  }
+  syncFindBox();
+}
+
+function syncFindBox() {
+  const q = $("#find-q");
+  if (!q) return;
+  if (q.value !== S.find.q) q.value = S.find.q;
+  updateFindCount();
+}
+
+function updateFindCount() {
+  const el = $("#find-count");
+  if (!el) return;
+  const n = S.find.q ? findHits().length : 0;
+  if (S.find.q) findRe(); // sets `bad`
+  el.textContent = !S.find.q ? "" : S.find.bad ? "Invalid" : !n ? "No results" : `${S.find.cur >= 0 ? S.find.cur + 1 : "?"} of ${n >= MAX_HITS ? `${MAX_HITS}+` : n}`;
+  el.classList.toggle("none", !!S.find.q && !n);
+}
+
+function openFind() {
+  if (S.tab !== "changes") { S.tab = "changes"; saveUi(); renderLeft(); renderMain(); }
+  // The selected text, on one line, becomes what to look for.
+  const sel = String(window.getSelection() || "").trim();
+  if (sel && !sel.includes("\n") && sel.length < 200 && !document.activeElement?.closest?.("input, textarea")) {
+    S.find.q = sel;
+    findHits(); paintFind(); refreshFindLeft();
+  }
+  S.find.open = true;
+  renderFindBox();
+  const q = $("#find-q");
+  q?.focus();
+  q?.select();
+}
+
+function closeFind() {
+  clearTimeout(findTimer);
+  S.find.open = false;
+  S.find.q = "";
+  S.find.cur = -1;
+  $("#findbox")?.remove();
+  findHits();
+  paintFind();
+  refreshFindLeft();
 }
 
 /* ------------------------------------------------------------------ static bindings */
@@ -2009,6 +3209,14 @@ function bindStatic() {
   document.addEventListener("scroll", (e) => { hideMenu(); if (fp && !e.target.closest?.("#fontmenu")) closeFontPicker(); }, true);
   document.addEventListener("mousedown", (e) => { if (fp && !e.target.closest("#fontmenu, [data-fp]")) closeFontPicker(); });
   document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "f" && S.mr?.detail && !S.inSettings) {
+      e.preventDefault();
+      return openFind(e.shiftKey);
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "g" && S.find.q && S.mr?.detail) {
+      e.preventDefault();
+      return stepFind(e.shiftKey ? -1 : 1);
+    }
     if (!$("#ctxmenu").hidden) {
       const map = { c: "note", a: "ask", s: "suggest", h: "highlight" };
       const k = e.key.toLowerCase();
@@ -2039,6 +3247,10 @@ S.tab = ui.tab || "changes";
 S.sideOpen = ui.sideOpen ?? true;
 S.mrSort = ui.mrSort || "updated";
 S.botsOpen = !!ui.botsOpen;
+if (Number.isFinite(ui.leftW)) S.leftW = ui.leftW;
+if (Number.isFinite(ui.sideW)) S.sideW = ui.sideW;
+applyWidths();
+bindResizers();
 
 applySettings();
 renderScope();

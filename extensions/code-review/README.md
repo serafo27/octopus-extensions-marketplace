@@ -6,8 +6,11 @@ Review open GitLab merge requests inside Octopus: read the diff, keep notes on l
 
 - The open merge requests of the selected Octopus project, or across GitLab: the ones to review, assigned to you, or yours.
 - A merge request like on GitLab: overview, commits, and the diff, inline or side by side, with syntax colours and changed words marked. You can mark files as viewed.
+- Search in the changes: the field above the files lists the matching lines by file; **⌘F** opens a find box over the diff (Enter / ⇧Enter or ⌘G / ⇧⌘G to go through the matches, **Aa** to match case, **.*** for a regular expression). Both share the same search and options.
 - Your own review notes: select code (or drag the line numbers) and right-click to comment, ask Claude, ask for a suggested change, or highlight lines. Notes are listed in a side panel, grouped by file.
-- Claude's answers use the merge request's description, the file's diff and, optionally, the whole file. "Claude review" reviews the whole merge request and pins its findings to their lines.
+- Claude's answers use the merge request's description, the file's diff and, optionally, the whole file.
+- **Claude review** starts a Claude Code reviewer agent in the linked Octopus project: it checks out the merge request's branch in a separate git worktree (`$OCTOPUS_HOME/review-worktrees/…`, your checkout is never touched), reads the code around the changes, and leaves comments in the **Claude** tab of Review notes, each with its severity and, when the fix is local, the proposed change. Keep, discard or discuss each one (the discussion goes to the same session, with the repository at hand), then **Apply**: one commit in the worktree with what you kept (and optionally your own notes), tests run, no push until you click **Push**.
+- The agent's profile (role, what to look for, patterns, how to comment) is a Markdown file, `$OCTOPUS_HOME/code-review/code-reviewer.md`, started from `agents/code-reviewer.md`. Edit it in Settings → Reviewer agent (editor with preview) or open it from **Open in…**: Mido (or another Markdown editor found on the Mac), or Octopus's Documentation, which moves the file into the selected project's documentation folder (`code-review/reviewer-agent.md`) and keeps using it there (**Move back** returns it to `$OCTOPUS_HOME`). A small helper, `agent-server.py` (python3, on 127.0.0.1:39217), reads and writes it; Octopus asks to allow it the first time. Rules in the repository (`.claude/agents/code-reviewer.md`, `REVIEW.md`, `CONTRIBUTING.md`) are read too.
 - Post a note to GitLab as a comment on its line. A Claude suggestion becomes a GitLab suggestion.
 - Reply to existing GitLab discussions, or ask Claude about one.
 - "Fix…" opens a Claude Code session in the project to make the change on the merge request's branch. It doesn't commit or push.
@@ -17,6 +20,7 @@ Review open GitLab merge requests inside Octopus: read the diff, keep notes on l
 
 - **GitLab**: `https://gitlab.lastminute.com`, reachable from your Mac (VPN if you're off the office network). The extension can only call that host. Another GitLab needs its address added to `permissions.http` in `manifest.json`.
 - **A GitLab personal access token** with scope `api`, or `read_api` to only read (posting and replying then fail). It is kept in Octopus's storage for this extension, on your Mac.
+- **Octopus terminals** (permission `terminals`): to show the reviewer agent's session.
 - **Claude Code** (permission `claude`): questions, suggestions and reviews run with the Claude account of the selected project. Code is sent to Claude only when you ask something.
 - Your notes, highlights and "viewed" marks stay on your Mac (Octopus storage) until you post them.
 

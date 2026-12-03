@@ -1,19 +1,31 @@
 {
   "author": "Serafino D'Angelillo",
-  "version": "1.0.1",
+  "version": "1.4.1",
   "name": "Code Review",
-  "description": "Review open GitLab merge requests: browse diffs like GitLab, keep side notes on lines, and ask Claude for explanations or suggested changes.",
+  "description": "Review open GitLab merge requests: browse diffs like GitLab, keep notes on lines, and let a Claude Code reviewer agent comment on the branch in a worktree, then apply the changes you keep in one commit.",
   "icon": "git-pull-request",
   "stage": "beta",
   "sdk": 1,
   "permissions": {
     "claude": true,
-    "docs": false,
+    "docs": true,
     "http": [
-      "https://gitlab.lastminute.com/"
+      "https://gitlab.lastminute.com/",
+      "http://127.0.0.1:39217/"
     ],
     "shared": [],
     "tasks": false,
-    "terminals": false
+    "terminals": true,
+    "helpers": [
+      {
+        "id": "agent",
+        "command": [
+          "python3",
+          "agent-server.py",
+          "39217"
+        ],
+        "keepAlive": true
+      }
+    ]
   }
 }
