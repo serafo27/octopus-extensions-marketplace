@@ -1,6 +1,6 @@
 {
   "author": "Serafino D'Angelillo",
-  "version": "1.4.1",
+  "version": "1.6.1",
   "name": "Code Review",
   "description": "Review open GitLab merge requests: browse diffs like GitLab, keep notes on lines, and let a Claude Code reviewer agent comment on the branch in a worktree, then apply the changes you keep in one commit.",
   "icon": "git-pull-request",

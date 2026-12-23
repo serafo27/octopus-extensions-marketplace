@@ -13,9 +13,15 @@ edit it in Octopus's Documentation tab).
                          the profile's text goes with it -> GET's answer
   POST /agent/open       {editor: id | "default"} opens the file in it
   POST /agent/reveal     shows the file in Finder
+
+It also reads (never changes) the worktrees the reviewer agent works in, $OCTOPUS_HOME/review-worktrees/<name>:
+
+  POST /local            {name, branch, fetch} what the worktree has that origin/<branch> doesn't: {exists, ahead:
+                         [{sha, subject}], behind, uncommitted: [path], fetchError, files: [as GitLab's diffs]}
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -86,6 +92,79 @@ def info():
     }
 
 
+WORKTREES = HOME / "review-worktrees"
+MAX_DIFF = 1_000_000  # characters of one file's diff
+
+
+def git(wt, *args, timeout=60):
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+    r = subprocess.run(["git", "-C", str(wt), "-c", "core.quotepath=off", *args], capture_output=True, timeout=timeout,
+                       env=env, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.decode("utf-8", "replace").strip()[-400:] or f"git {args[0]} failed")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def entry(old, new, status, diff):
+    body = diff[diff.index("\n@@") + 1:] if "\n@@" in diff else ""
+    large = len(body) > MAX_DIFF
+    return {"old_path": old, "new_path": new, "diff": "" if large else body, "too_large": large,
+            "new_file": status == "A", "deleted_file": status == "D", "renamed_file": status == "R"}
+
+
+def changed_files(wt, base):
+    """The files that differ between a commit and the worktree as it is on disk, new ones included."""
+    names = git(wt, "diff", "--name-status", "-z", "-M", base).split("\0")
+    patch = git(wt, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base)
+    parts = [p for p in re.split(r"(?m)^(?=diff --git )", patch) if p]
+    files, i = [], 0
+    while i < len(names) and names[i]:
+        status = names[i][0]
+        old = names[i + 1]
+        new = names[i + 2] if status in "RC" else old
+        i += 3 if status in "RC" else 2
+        diff = parts.pop(0) if parts else ""
+        if status == "T" and parts:  # a file turned into a link, or back: two parts
+            files.append(entry(old, old, "D", diff))
+            status, diff = "A", parts.pop(0)
+        files.append(entry(old, new, status, diff))
+    for path in [p for p in git(wt, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p][:200]:
+        p = wt / path
+        diff = ""
+        if p.is_file() and not p.is_symlink() and p.stat().st_size <= MAX_DIFF:
+            raw = p.read_bytes()
+            if raw and b"\0" not in raw:
+                lines = raw.decode("utf-8", "replace").removesuffix("\n").split("\n")
+                diff = f"\n@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{l}\n" for l in lines)
+        files.append(entry(path, path, "A", diff))
+    return files
+
+
+def local_changes(name, branch, fetch):
+    wt = WORKTREES / name
+    if not (wt / ".git").exists():
+        return {"exists": False}
+    remote = f"refs/remotes/origin/{branch}"
+    fetch_error = None
+    if fetch:
+        try:
+            git(wt, "fetch", "--no-tags", "--quiet", "origin", f"+refs/heads/{branch}:{remote}", timeout=30)
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            fetch_error = "it took too long" if isinstance(e, subprocess.TimeoutExpired) else str(e)
+    base = git(wt, "merge-base", "HEAD", remote).strip()
+    log = git(wt, "log", "--format=%h%x09%s", f"{remote}..HEAD").splitlines()
+    status = git(wt, "status", "--porcelain", "--no-renames", "-z").split("\0")
+    return {
+        "exists": True,
+        "ahead": [dict(zip(("sha", "subject"), l.split("\t", 1))) for l in log],
+        "behind": int(git(wt, "rev-list", "--count", f"HEAD..{remote}")),
+        "uncommitted": [s[3:] for s in status if s],
+        "fetchError": fetch_error,
+        "files": changed_files(wt, base),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -124,6 +203,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {"mtime": p.stat().st_mtime})
 
     def do_POST(self):
+        if self.path == "/local":
+            b = self.body()
+            name, branch = str(b.get("name") or ""), str(b.get("branch") or "")
+            if not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(r"[^\s:~^?*\[\\-][^\s:~^?*\[\\]*", branch):
+                return self.send(400, {"error": "a worktree's name and a branch"})
+            try:
+                return self.send(200, local_changes(name, branch, bool(b.get("fetch"))))
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                return self.send(500, {"error": str(e)})
         if self.path == "/agent/reset":
             write(agent(), default_text())
             return self.send(200, info())
