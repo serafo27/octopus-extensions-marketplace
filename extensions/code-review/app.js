@@ -2,7 +2,7 @@ import { GitLab } from "./gitlab.js";
 import { normalizeFile, splitRows, findRow, wordDiff } from "./diff.js";
 import { md, esc } from "./md.js";
 import { langFor, tokenize, paint } from "./highlight.js";
-import { defaultProfile, extractBlock, worktreeDir, reviewPrompt, discussPrompt, applyPrompt, pushPrompt, cleanupPrompt } from "./reviewer.js";
+import { defaultProfile, extractBlock, worktreeDir, reviewPrompt, discussPrompt, chatPrompt, chatStartPrompt, applyPrompt, pushPrompt, cleanupPrompt } from "./reviewer.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -79,7 +79,7 @@ function applySettings() {
 }
 
 // Settings that change how lines are drawn: computed again.
-function resetPrepared() { for (const f of S.mr?.files || []) delete f.html; }
+function resetPrepared() { for (const f of [...(S.mr?.files || []), ...(S.mr?.local?.files || [])]) delete f.html; }
 
 // Settings that need the diff drawn again (the others are CSS variables, applied at once).
 const REDRAW = new Set(["view", "wrap", "syntax", "wordDiff", "showGitlab", "tabSize", "fontFamily"]);
@@ -89,7 +89,7 @@ async function setSetting(key, value) {
   await octopus.storage.set("settings", S.settings);
   applySettings();
   if (key === "syntax" || key === "wordDiff" || key === "tabSize") resetPrepared();
-  if (REDRAW.has(key) && !S.inSettings && S.mr?.files && S.tab === "changes") renderMainKeepScroll();
+  if (REDRAW.has(key) && !S.inSettings && S.mr?.files && ["changes", "local"].includes(S.tab)) renderMainKeepScroll();
 }
 
 // Controls of a setting, shared by the Settings page and the editor's quick panel.
@@ -261,6 +261,7 @@ const S = {
   sideOpen: true,
   sideTab: "notes", // "notes" (mine) | "claude" | "gitlab"
   claudeFilter: "all",
+  chatOpen: true, // the messages of the chat with the agent, above its field
   includeMine: true,
   leftW: 280,
   sideW: 360,
@@ -667,6 +668,8 @@ async function openMR(pid, iid) {
     files.forEach((f, i) => { if (f.rows.length > 1500 || f.deleted) S.collapsed.add(i); });
     S.mr = { pid, iid, detail, files, discussions, commits: null };
     const key = storeKey(pid, iid);
+    // Reloaded while a session was opening: its terminal was never known, nothing will answer.
+    if (!liveStores.has(key) && store?.agent?.expect && !store.agent.termId) agentLost(store, store.agent, "The page was reloaded while the session was opening.");
     S.store = liveStores.get(key) || { threads: [], viewed: {}, review: null, ...(store || {}) };
     liveStores.set(key, S.store);
     const a = S.store.agent;
@@ -836,12 +839,13 @@ function renderMain() {
   if (S.mr.loading) { main.innerHTML = `<div class="center"><span class="spinner"></span> Loading merge request…</div>`; return; }
   if (S.mr.error) { main.innerHTML = `<div class="err">${esc(S.mr.error)}</div>`; return; }
   const total = S.store.threads.filter((t) => t.status !== "resolved" && !t.done).length;
+  if (S.tab === "local" && !hasLocal()) S.tab = "changes";
   main.innerHTML = `
     <div class="bar">
-      <div class="tabs">${[["overview", "Overview"], ["commits", "Commits", S.mr.commits?.length], ["changes", "Changes", S.mr.files?.length]].map(([k, l, n]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-tab="${k}">${l}${n ? `<span class="tab-count">${n}</span>` : ""}</button>`).join("")}</div>
+      <div class="tabs">${[["overview", "Overview"], ["commits", "Commits", S.mr.commits?.length], ["changes", "Changes", S.mr.files?.length], ["local", "Local"]].map(([k, l, n]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-tab="${k}">${l}${n ? `<span class="tab-count">${n}</span>` : ""}</button>`).join("")}</div>
       <span class="spacer"></span>
       ${reviewButtonHtml()}
-      ${S.tab === "changes" ? `
+      ${S.tab === "changes" || S.tab === "local" ? `
         <div class="seg small"><button data-view="unified" class="${S.settings.view === "unified" ? "on" : ""}">Inline</button><button data-view="split" class="${S.settings.view === "split" ? "on" : ""}">Side by side</button></div>
         <button class="icon-btn ${S.settings.wrap ? "on" : ""}" id="wrap" title="${S.settings.wrap ? "Long lines wrap (click: scroll sideways)" : "Wrap long lines"}">${I.wrap}</button>` : ""}
       <button class="icon-btn ${S.sideMode === "editor" ? "on" : ""}" id="bar-editor" title="Editor appearance: theme, font, spacing">${I.type}</button>
@@ -849,7 +853,7 @@ function renderMain() {
       ${S.sideOpen ? "" : `<button class="ghost small" id="open-side" title="Show review notes">${I.notes} Notes${total ? ` <span class="count">${total}</span>` : ""}</button>`}
     </div>
     <div class="page" id="page"></div>`;
-  $$(".bar .tab", main).forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; S.tab = b.dataset.tab; saveUi(); renderLeft(); renderMain(); }));
+  $$(".bar .tab", main).forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; if (b.dataset.tab === "local") return showLocal(); S.tab = b.dataset.tab; saveUi(); renderLeft(); renderMain(); }));
   $("#claude-review").onclick = onReviewButton;
   $("#open-side")?.addEventListener("click", () => setSide(true));
   $("#bar-settings").onclick = () => showSettings();
@@ -860,7 +864,9 @@ function renderMain() {
     octopus.storage.set("settings", S.settings);
     renderMainKeepScroll();
   }));
+  refreshLocalTab();
   if (S.tab === "overview") renderOverview();
+  else if (S.tab === "local") renderLocal();
   else if (S.tab === "commits") renderCommits();
   else renderChanges();
 }
@@ -952,6 +958,91 @@ async function renderCommits() {
   }
   page.innerHTML = `<div class="overview">${S.mr.commits.map((c) => `<div class="commit"><a class="sha mono" data-url="${esc(c.web_url)}">${esc(c.short_id)}</a><span class="commit-t">${esc(c.title)}</span><span class="faint">${esc(c.author_name)} · ${ago(c.created_at)}</span></div>`).join("") || `<span class="muted">No commits.</span>`}</div>`;
   bindLinks(page);
+}
+
+/* ------------------------------------------------------------------ local changes */
+
+// What the agent's worktree has that the branch on GitLab doesn't: to check before pushing.
+const hasLocal = () => { const a = S.store?.agent; return !!a?.worktree && !["done", "reviewing"].includes(a.status) && !!(a.commit || a.unpushed || a.expect || a.chatOnly); };
+const localCount = () => S.mr?.local?.data?.ahead?.length ?? (S.store?.agent?.unpushed || 0);
+const localSig = () => { const a = S.store?.agent; return `${a?.status}:${a?.commit?.commit || ""}:${a?.expect || ""}`; };
+
+function refreshLocalTab() {
+  const tab = $('.bar .tab[data-tab="local"]');
+  if (!tab) return;
+  const n = localCount();
+  tab.style.display = hasLocal() ? "" : "none";
+  tab.innerHTML = `Local${n ? `<span class="tab-count">${n}</span>` : ""}`;
+}
+
+function showLocal() {
+  S.tab = "local";
+  if (S.mr.local && !S.mr.local.loading) S.mr.local = null;
+  saveUi(); renderLeft(); renderMain();
+}
+
+async function loadLocal(fetchRemote) {
+  const mr = S.mr;
+  const local = (mr.local = { loading: true, sig: localSig(), files: [], open: mr.local?.open || new Map() });
+  try {
+    const body = { name: S.store.agent.worktree.split("/").pop(), branch: mr.detail.source_branch, fetch: fetchRemote };
+    local.data = await helperApi("/local", { method: "POST", body, timeoutMs: 90000 });
+    local.files = (local.data.files || []).map(normalizeFile).sort((a, b) => a.path.localeCompare(b.path));
+  } catch (e) { local.error = e.message; }
+  local.loading = false;
+  if (S.mr !== mr || mr.local !== local) return;
+  refreshLocalTab();
+  if (S.tab === "local" && !S.inSettings) renderLocal();
+}
+
+function renderLocal() {
+  const page = $("#page");
+  const branch = S.mr.detail.source_branch;
+  if (!S.mr.local) loadLocal(true);
+  const l = S.mr.local;
+  const a = S.store.agent;
+  if (l.loading) { page.innerHTML = `<div class="center"><span class="spinner"></span> Comparing with origin/${esc(branch)}…</div>`; return; }
+  const top = $("#local-diffs")?.scrollTop || 0;
+  const d = l.data;
+  const warn = (html) => `<div class="ac-warn">${I.warn}<span>${html}</span></div>`;
+  const n = d?.ahead?.length || 0;
+  const plural = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+  const canPush = n && !d.behind && !a.expect && ["applied"].includes(a.status) && a.termId;
+  const head = l.error ? warn(`Can't read the local changes: ${esc(l.error)}`)
+    : !d.exists ? `<div class="center">The worktree isn't there.</div>`
+    : `${d.fetchError ? warn(`Couldn't update origin/${esc(branch)}, this compares with its last known state: ${esc(d.fetchError)}`) : ""}
+      ${d.behind ? warn(`origin/${esc(branch)} has ${plural(d.behind, "commit")} that aren't here: a push would be rejected. Ask Claude in the chat to rebase on it.`) : ""}
+      ${d.uncommitted.length ? warn(`${plural(d.uncommitted.length, "file")} not committed, shown here but left out of a push: <span class="mono">${esc(d.uncommitted.slice(0, 5).join(", "))}${d.uncommitted.length > 5 ? "…" : ""}</span>`) : ""}
+      ${d.ahead.map((c) => `<div class="commit"><span class="mono faint">${esc(c.sha)}</span><span class="commit-t">${esc(c.subject)}</span></div>`).join("")}`;
+  page.innerHTML = `<div id="local-diffs" class="${S.settings.wrap ? "wrap" : "nowrap"}">
+    <div class="local-h">
+      <div class="local-top"><b>${n ? `${plural(n, "commit")} to push` : l.files.length ? "Changes not committed" : "No local changes"}</b><span class="faint">compared with <span class="mono">origin/${esc(branch)}</span></span><span class="spacer"></span>
+        <button class="icon-btn" id="local-refresh" title="Compare again">${I.refresh}</button>
+        ${n ? `<button class="small primary" id="local-push" ${canPush ? "" : "disabled"} title="${canPush ? "" : a.expect ? "Claude is still working" : d.behind ? "The remote branch has newer commits" : "The Claude Code session isn't there: write in the chat to resume it"}">Push to ${esc(branch)}</button>` : ""}</div>
+      ${head}
+    </div>
+    ${l.files.map((f, i) => localFileHtml(f, i, localOpen(l, f))).join("")}
+  </div>`;
+  $("#local-refresh").onclick = () => { loadLocal(true); renderLocal(); };
+  $("#local-push")?.addEventListener("click", () => agentAct("push"));
+  $$("#local-diffs .file").forEach((sec) => {
+    const f = l.files[+sec.dataset.lf];
+    bindPanes(sec);
+    $(".file-h", sec).onclick = () => { l.open.set(f.path, !localOpen(l, f)); renderLocal(); };
+  });
+  $("#local-diffs").scrollTop = top;
+}
+
+const localOpen = (l, f) => l.open.get(f.path) ?? f.rows.length <= 1500;
+
+function localFileHtml(f, i, open) {
+  const state = f.newFile ? `<span class="diff-state new">new</span>` : f.deleted ? `<span class="diff-state deleted">deleted</span>` : f.renamed ? `<span class="diff-state" title="${esc(f.oldPath)}">renamed</span>` : "";
+  return `<section class="file ${open ? "" : "folded"}" data-lf="${i}">
+    <div class="file-h"><button class="fold">${I.chev}</button>
+      <span class="diff-file"><span class="diff-file-name">${esc(baseOf(f.path))}</span><span class="diff-file-folder">${esc(dirOf(f.path))}</span></span>${state}
+      <span class="diff-stats"><span class="added">+${f.adds}</span><span class="removed">−${f.dels}</span></span></div>
+    <div class="file-b">${!open ? "" : f.tooLarge ? `<div class="diff-message">This diff is too large to show here.</div>` : fileBody(f)}</div>
+  </section>`;
 }
 
 /* ------------------------------------------------------------------ diff */
@@ -1564,6 +1655,10 @@ function renderSide() {
     : null;
   const scroll = S.lastSideTab === S.sideTab ? $("#side-b")?.scrollTop : 0;
   S.lastSideTab = S.sideTab;
+  // The chat stays at its last message, unless the user scrolled up to read.
+  const log = $("#chat-log");
+  const logTop = log && !S.chatStick && log.scrollHeight - log.scrollTop - log.clientHeight > 30 ? log.scrollTop : null;
+  S.chatStick = false;
   const threads = S.store.threads;
   const mine = threads.filter((t) => !isAI(t));
   const ai = threads.filter(isAI);
@@ -1575,7 +1670,7 @@ function renderSide() {
     gitlab: glOpen.length,
   };
   const tab = (k, label, icon = "") => `<button class="${S.sideTab === k ? "on" : ""}" data-st="${k}">${icon}<span>${label}</span>${counts[k] ? `<span class="count">${counts[k]}</span>` : ""}</button>`;
-  const busy = S.store.agent && ["reviewing", "applying", "pushing", "cleaning"].includes(S.store.agent.status);
+  const busy = S.store.agent && (S.store.agent.expect || AGENT_BUSY.has(S.store.agent.status));
   side.innerHTML = `
     <div class="side-h">
       <span class="side-title">Review notes</span>
@@ -1586,8 +1681,10 @@ function renderSide() {
     ${S.sideTab === "notes" ? mineToolsHtml(mine) : S.sideTab === "gitlab" ? `<div class="side-tools"><span class="faint">Discussions on the diff</span><span class="spacer"></span>${resolvedToggleHtml(glThreads.length - glOpen.length)}</div>` : ""}
     <div class="side-b" id="side-b">${S.sideTab === "notes" ? `${composerHtml()}${notesListHtml(mine.filter((t) => S.showResolved || t.status !== "resolved"))}`
       : S.sideTab === "claude" ? claudeTabHtml(ai) : glListHtml(glThreads)}</div>
-    ${S.sideTab === "claude" ? applyBarHtml(ai) : ""}`;
+    ${S.sideTab === "claude" ? `${chatHtml()}${applyBarHtml()}` : ""}`;
   bindSide();
+  const newLog = $("#chat-log");
+  if (newLog) newLog.scrollTop = logTop ?? newLog.scrollHeight;
   if (scroll) $("#side-b").scrollTop = scroll;
   if (keep?.sel) {
     const f = $(keep.sel, side);
@@ -1734,7 +1831,7 @@ function agentCardHtml(nFindings) {
   }
   if (a.status === "error" || a.status === "lost") {
     return `<div class="agent-card err">
-      <div class="ac-h">${I.warn}<b>${a.status === "lost" ? "The review session is gone" : "Couldn't start the review"}</b></div>
+      <div class="ac-h">${I.warn}<b>${a.status === "lost" ? "The review session is gone" : "Couldn't start Claude Code"}</b></div>
       <div class="ac-desc">${esc(a.error || "")}</div>
       <div class="ac-actions"><button class="small primary" data-agent="start">${I.spark} Start a new review</button></div>
     </div>`;
@@ -1745,7 +1842,7 @@ function agentCardHtml(nFindings) {
     const tone = /^pass/i.test(tests) ? "success" : /^fail/i.test(tests) ? "error" : "";
     const pushed = a.status === "pushed";
     return `<div class="agent-card ok">
-      <div class="ac-h">${I.check}<b title="${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}">${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}</b><span class="mono faint">${esc(String(c.commit || "").slice(0, 8))}</span><span class="spacer"></span>${sessionBtn}</div>
+      <div class="ac-h">${I.check}<b title="${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}">${pushed ? `Pushed to ${esc(d.source_branch)}` : "Committed in the worktree"}</b>${!pushed && a.unpushed > 1 ? `<span class="faint">${a.unpushed} commits, last</span>` : ""}<span class="mono faint">${esc(String(c.commit || "").slice(0, 8))}</span><span class="spacer"></span>${sessionBtn}</div>
       <div class="ac-commit">${esc(c.subject || "")}</div>
       ${tests ? `<div class="ac-tests ${tone}">Tests: ${esc(tests.slice(0, 400))}</div>` : ""}<div class="ac-meta">${c.files?.length ? `<span class="faint">${c.files.length} file${c.files.length === 1 ? "" : "s"}</span>` : ""}</div>
       ${a.pushError ? `<div class="ac-warn">${I.warn}<span>Push failed: ${esc(a.pushError)}</span></div>` : ""}
@@ -1753,7 +1850,14 @@ function agentCardHtml(nFindings) {
       ${warn}
       <div class="ac-actions">${pushed
         ? `<button class="small" data-agent="cleanup" title="Remove the worktree and close the session">Remove worktree</button><span class="spacer"></span><button class="small ghost" data-agent="start">New review</button>`
-        : `<button class="small primary" data-agent="push">Push to ${esc(d.source_branch)}</button><button class="small ghost" data-agent="show">See the diff</button>`}</div>
+        : `<button class="small primary" data-agent="local" title="Everything that isn't on GitLab yet, compared with origin/${esc(d.source_branch)}">Check the changes</button><button class="small" data-agent="push">Push to ${esc(d.source_branch)}</button>`}</div>
+    </div>`;
+  }
+  if (a.chatOnly) {
+    return `<div class="agent-card">
+      <div class="ac-h">${I.spark}<b>Claude Code session</b><span class="spacer"></span>${sessionBtn}</div>
+      ${warn}
+      <div class="ac-actions"><button class="small" data-agent="start">${I.spark} Start review</button></div>
     </div>`;
   }
   // ready: findings to triage
@@ -1812,11 +1916,45 @@ function findingHtml(t) {
   </div>`;
 }
 
-function applyBarHtml(ai) {
+/* The general chat with the agent: in its session, or in a new one when there's none. */
+const draftKey = () => `chat:${storeKey(S.mr.pid, S.mr.iid)}`;
+
+function chatHtml() {
   const a = S.store.agent;
-  if (!a || a.status !== "ready") return "";
-  const kept = ai.filter((t) => t.source === "agent" && t.decision === "keep" && !t.done).length;
-  const notes = fixableThreads().length;
+  const log = S.store.chat || [];
+  const pending = a?.expect?.startsWith("chat:");
+  const hint = pending ? "" : a?.expect ? "Claude is busy: you can send when it's done" : agentLive(a) ? "⌘↵ · changes are committed, not pushed" : "⌘↵ · opens a session in a worktree";
+  const msg = (m) => m.role === "sep" ? `<div class="chat-sep"><span>${esc(m.text)}</span></div>`
+    : `<div class="msg ${m.role}"><div class="who">${m.role === "claude" ? `${I.spark} Claude` : m.role === "error" ? "Error" : "You"}<span class="faint">${ago(m.at)}</span></div><div class="md">${md(m.text)}</div>
+      ${m.commit ? `<div class="chat-commit">${I.check}<span class="mono">${esc(String(m.commit.commit).slice(0, 8))}</span><span>${esc(m.commit.subject || "")}</span></div>` : ""}
+      ${m.resolved ? `<div class="chat-commit">${I.comment}<span>${m.resolved} comment${m.resolved === 1 ? "" : "s"} addressed</span></div>` : ""}</div>`;
+  return `<div class="chat">
+    <button class="chat-h" id="chat-toggle" title="${S.chatOpen ? "Hide" : "Show"} the messages">${I.chat}<span>Chat with Claude</span>${log.length ? `<span class="chat-chev ${S.chatOpen ? "open" : ""}">${I.chev}</span>` : ""}</button>
+    ${S.chatOpen && log.length ? `<div class="chat-log" id="chat-log">${log.map(msg).join("")}</div>` : ""}
+    ${pending ? `<div class="pending"><span class="spinner"></span><span class="chat-activity mono" id="agent-activity">${esc(a.activity || "")}</span></div>` : ""}
+    <div class="chat-f">
+      <textarea id="chat-text" rows="2" placeholder="Ask for changes, to resolve the comments, or anything about the merge request…">${esc(S.drafts[draftKey()] || "")}</textarea>
+      <div class="actions"><button class="small primary" id="chat-send" ${a?.expect ? "disabled" : ""}>${I.spark} Send</button><span class="hint">${hint}</span></div>
+    </div>
+  </div>`;
+}
+
+// What Apply would send: kept comments and open notes that aren't in a commit already.
+function toApply() {
+  const done = S.store.agent?.applied || {};
+  return {
+    kept: S.store.threads.filter((t) => t.source === "agent" && t.decision === "keep" && !t.done && !done.kept?.includes(t.id)),
+    mine: fixableThreads().filter((t) => !done.mine?.includes(t.id)),
+  };
+}
+
+function applyBarHtml() {
+  const a = S.store.agent;
+  if (!agentLive(a)) return "";
+  const todo = toApply();
+  const kept = todo.kept.length;
+  const notes = todo.mine.length;
+  if (!kept && !notes && (a.status !== "ready" || a.chatOnly)) return "";
   const total = kept + (S.includeMine ? notes : 0);
   const what = [kept ? `${kept} change${kept === 1 ? "" : "s"}` : "", S.includeMine && notes ? `${notes} note${notes === 1 ? "" : "s"}` : ""].filter(Boolean).join(" + ");
   return `<div class="apply-bar">
@@ -1845,7 +1983,7 @@ function glThreadHtml(d) {
   const resolved = d.notes.some((x) => x.resolvable) && d.notes.every((x) => !x.resolvable || x.resolved);
   return `<div class="thread open gl-thread ${resolved ? "resolved" : ""}" data-gl-thread="${d.id}">
     <div class="thread-h">${loc ? `<button class="link line" data-act="gl-goto" data-path="${esc(p.new_path)}" data-new="${p.new_line ?? ""}" data-old="${p.old_line ?? ""}" title="${esc(p.new_path)}">${esc(loc)}</button>` : `<span class="line">Merge request</span>`}
-      <span class="spacer"></span>${resolved ? `<span class="tag ok">resolved</span>` : ""}<a data-url="${esc(S.mr.detail.web_url)}#note_${n0.id}" title="Open in GitLab">${I.ext}</a></div>
+      <span class="spacer"></span>${resolved ? `<span class="tag ok">resolved</span>` : S.store.addressed?.includes(d.id) ? `<span class="tag" title="Claude fixed it in the worktree; still open on GitLab">addressed</span>` : ""}<a data-url="${esc(S.mr.detail.web_url)}#note_${n0.id}" title="Open in GitLab">${I.ext}</a></div>
     ${d.notes.filter((x) => !x.system).map((x) => `<div class="msg"><div class="who">${esc(x.author?.name || "")}<span class="faint">${ago(x.created_at)}</span></div><div class="md">${md(x.body)}</div></div>`).join("")}
     <div class="reply"><textarea data-gl-reply="${d.id}" rows="2" placeholder="Reply on GitLab…"></textarea>
       <div class="actions"><button class="small" data-act="gl-reply">Reply</button><button class="small ghost" data-act="gl-explain" title="Ask Claude about this discussion">${I.spark} Ask Claude</button></div></div>
@@ -1864,6 +2002,13 @@ function bindSide() {
   $$(".chips [data-cf]", side).forEach((b) => (b.onclick = () => { S.claudeFilter = b.dataset.cf; renderSide(); }));
   $("#include-mine")?.addEventListener("change", (e) => { S.includeMine = e.target.checked; renderSide(); });
   $("#apply")?.addEventListener("click", applyAgent);
+  $("#chat-toggle")?.addEventListener("click", () => { S.chatOpen = !S.chatOpen; renderSide(); });
+  $("#chat-send")?.addEventListener("click", sendChat);
+  const chat = $("#chat-text");
+  if (chat) {
+    chat.oninput = () => (S.drafts[draftKey()] = chat.value);
+    chat.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(); } };
+  }
   $$(".ac-details", side).forEach((d) => d.addEventListener("toggle", () => { if (d.querySelector("summary")?.textContent === "Summary") S.summaryOpen = d.open; }));
   $("#fix-all")?.addEventListener("click", fixAllInTerminal);
   $$(".side-tabs [data-st]").forEach((b) => (b.onclick = () => { S.sideTab = b.dataset.st; renderSide(); }));
@@ -2213,6 +2358,10 @@ async function askClaude(t, text, mode) {
 const liveStores = new Map(); // storeKey → store
 const pollers = new Set();
 const AGENT_BUSY = new Set(["reviewing", "applying", "pushing", "cleaning"]);
+// Its session is there and can take a message (when `expect` is null).
+const agentLive = (a) => !!a?.termId && ["ready", "applied", "pushed"].includes(a.status);
+// Nothing reviewed yet, or not any more: the button starts a review.
+const canStartReview = (a) => !a || ["done", "error", "lost"].includes(a.status) || (a.chatOnly && a.status === "ready");
 const isCurrent = (key) => S.mr?.detail && storeKey(S.mr.pid, S.mr.iid) === key;
 
 function persistStore(key) {
@@ -2228,7 +2377,7 @@ function reviewButtonHtml() {
   const label = busy ? `<span class="spinner"></span> ${a.status === "reviewing" ? "Reviewing…" : "Working…"}`
     : a && a.status !== "done" && a.status !== "error" && a.status !== "lost" ? `${I.spark} Claude review${todo ? ` <span class="count">${todo}</span>` : ""}`
     : `${I.spark} Claude review`;
-  const primary = !a || ["done", "error", "lost"].includes(a.status);
+  const primary = canStartReview(a);
   return `<button class="small ${primary ? "primary" : ""}" id="claude-review" title="${primary ? "Start a Claude Code review of this merge request in a worktree of the project" : "Show the Claude review"}">${label}</button>`;
 }
 function refreshReviewButton() {
@@ -2239,7 +2388,7 @@ function refreshReviewButton() {
 }
 function onReviewButton() {
   const a = S.store?.agent;
-  if (!a || ["done", "error", "lost"].includes(a.status)) return startAgentReview();
+  if (canStartReview(a)) return openReviewDialog();
   S.sideTab = "claude";
   S.sideMode = "notes";
   if (!S.sideOpen) setSide(true); else renderSide();
@@ -2251,6 +2400,10 @@ function agentChanged(key) {
   renderSide();
   markThreads();
   refreshReviewButton();
+  if (S.inSettings) return;
+  if (S.mr.local && S.mr.local.sig !== localSig()) S.mr.local = null;
+  refreshLocalTab();
+  if (S.tab === "local") hasLocal() ? S.mr.local || renderLocal() : renderMain();
 }
 function agentActivity(key) {
   if (!isCurrent(key)) return;
@@ -2259,6 +2412,12 @@ function agentActivity(key) {
   if (el) el.textContent = a.activity || "";
   const t = $("#agent-elapsed");
   if (t) t.textContent = ago(a.status === "reviewing" ? a.startedAt : a.stepAt || a.startedAt);
+}
+
+function agentLost(store, a, error) {
+  if (a.expect?.startsWith("chat:")) (store.chat ||= []).push({ role: "error", text: error, at: Date.now() });
+  Object.assign(a, { status: "lost", expect: null, error });
+  store.threads.forEach((t) => (t.pending = false));
 }
 
 function ensurePoll(key) {
@@ -2276,8 +2435,7 @@ async function pollAgent(key) {
     res = await octopus.claude.messages(a.termId, { cursor: a.cursor || 0 });
   } catch (e) {
     pollers.delete(key);
-    Object.assign(a, { status: "lost", expect: null, error: `The Claude Code session isn't there any more (${e.message}).` });
-    store.threads.forEach((t) => (t.pending = false));
+    agentLost(store, a, `The Claude Code session isn't there any more (${e.message}).`);
     await persistStore(key);
     return agentChanged(key);
   }
@@ -2288,7 +2446,7 @@ async function pollAgent(key) {
   let act = null;
   for (const m of res.messages || []) {
     if (m.kind === "tool") act = `${m.name || "tool"}${m.text ? ` · ${m.text}` : ""}`;
-    else if (m.kind === "text") { a.buf = `${a.buf || ""}\n${m.text}`; act = m.text; }
+    else if (m.kind === "text") { a.buf = `${a.buf || ""}\n${m.text}`; a.lastText = act = m.text; }
   }
   if (act) a.activity = act.replace(/\s+/g, " ").slice(0, 220);
   let big = false;
@@ -2297,10 +2455,11 @@ async function pollAgent(key) {
   else if (a.expect && (res.state === "waiting" || (a.sawWorking && res.state === "idle"))) {
     // Done with its turn, without the block: a discussion reply is its text; otherwise it needs the user.
     if (a.expect.startsWith("reply:") && res.state === "idle" && a.buf?.trim()) big = finishReply(store, a, { reply: a.buf.trim() });
+    else if (a.expect.startsWith("chat:") && res.state === "idle" && a.lastText?.trim()) big = finishChat(store, a, { reply: a.lastText.trim() });
     else if (!a.stalled) { a.stalled = true; big = true; }
   }
   if (res.state === "ended" && a.expect) {
-    Object.assign(a, { status: "lost", expect: null, error: "The Claude Code session ended." });
+    agentLost(store, a, "The Claude Code session ended.");
     big = true;
   }
   if (big || res.messages?.length) await persistStore(key);
@@ -2322,10 +2481,17 @@ function handleAgentOutput(key, store, a) {
     const b = extractBlock(buf, "REPLY_JSON");
     return b ? finishReply(store, a, b) : false;
   }
+  if (a.expect?.startsWith("chat:")) {
+    const b = extractBlock(buf, "CHAT_JSON");
+    return b && String(b.id) === a.expect.slice(5) ? finishChat(store, a, b) : false;
+  }
   if (a.expect === "apply") {
     const b = extractBlock(buf, "APPLY_JSON");
     if (!b) return false;
-    Object.assign(a, { status: "applied", expect: null, buf: "", stalled: false, commit: b, pushError: null, finishedAt: Date.now() });
+    Object.assign(a, { status: "applied", expect: null, buf: "", stalled: false, commit: b, pushError: null, unpushed: (a.unpushed || 0) + 1, finishedAt: Date.now() });
+    const was = a.applied || {}, now = a.applying || {};
+    a.applied = { kept: [...(was.kept || []), ...(now.kept || [])], mine: [...(was.mine || []), ...(now.mine || [])] };
+    delete a.applying;
     octopus.toast("Changes committed in the worktree", "success");
     return true;
   }
@@ -2334,6 +2500,7 @@ function handleAgentOutput(key, store, a) {
     if (!b) return false;
     Object.assign(a, { status: b.ok ? "pushed" : "applied", expect: null, buf: "", stalled: false, pushError: b.ok ? null : String(b.output || "rejected") });
     if (b.ok) {
+      a.unpushed = 0;
       octopus.toast("Pushed", "success");
       const [, pid, iid] = key.split(":");
       if (isCurrent(key)) setTimeout(() => openMR(+pid || pid, +iid), 1500); // the diff with the new commit
@@ -2363,6 +2530,50 @@ function finishReply(store, a, b) {
   return true;
 }
 
+// The comments the chat can resolve, one per line, by an id that comes back in its answer.
+function openComments(mr, store) {
+  const short = (s) => String(s || "").replace(/\s+/g, " ").slice(0, 500);
+  const said = (t) => short(t.messages.filter((m) => m.role !== "error").map((m) => `${m.role === "claude" ? "Claude" : "me"}: ${m.text}`).join(" / "));
+  const at = (t) => `${t.path || "whole MR"} ${t.lineLabel || ""}`.trim();
+  const applied = store.agent?.applied || {};
+  return [
+    ...store.threads.filter((t) => t.source === "agent" && !t.done && !applied.kept?.includes(t.id))
+      .map((t) => `- F-${t.id}: your review (${t.fid}, ${t.severity}${t.decision ? `, ${t.decision === "keep" ? "kept" : "discarded"}` : ""}), ${at(t)}: ${short(t.title)}. ${said(t)}`),
+    ...store.threads.filter((t) => !isAI(t) && t.status !== "resolved" && !applied.mine?.includes(t.id) && t.messages.some((m) => m.role !== "error"))
+      .map((t) => `- N-${t.id}: my note, ${at(t)}: ${said(t)}`),
+    ...mr.discussions.filter((d) => d.notes?.[0] && !d.notes[0].system && d.notes.some((x) => x.resolvable && !x.resolved) && !store.addressed?.includes(d.id))
+      .map((d) => {
+        const p = d.notes[0].position;
+        return `- G-${d.id}: GitLab, ${p ? `${p.new_path} ${p.new_line ? `L${p.new_line}` : `old L${p.old_line}`}` : "whole MR"}: ${short(d.notes.filter((x) => !x.system).map((x) => `@${x.author?.username}: ${x.body}`).join(" / "))}`;
+      }),
+  ].slice(0, 80).join("\n");
+}
+
+// Marked here only: on GitLab nothing changes.
+function markAddressed(store, ids) {
+  let n = 0;
+  for (const id of new Set(ids.map(String))) {
+    const [, kind, ref] = /^([FNG])-(.+)$/.exec(id) || [];
+    if (kind === "G" && /^[0-9a-f]+$/i.test(ref)) { (store.addressed ||= []).push(ref); n++; continue; }
+    const t = kind && store.threads.find((x) => x.id === ref);
+    if (!t) continue;
+    if (kind === "F") t.done = true; else t.status = "resolved";
+    n++;
+  }
+  return n;
+}
+
+function finishChat(store, a, b) {
+  const commit = b.commit && typeof b.commit === "object" && b.commit.commit ? b.commit : null;
+  (store.chat ||= []).push({ role: "claude", text: String(b.reply || ""), at: Date.now(), ...(commit ? { commit, resolved: markAddressed(store, Array.isArray(b.resolved) ? b.resolved : []) } : {}) });
+  Object.assign(a, { expect: null, buf: "", stalled: false });
+  if (commit) {
+    Object.assign(a, { status: "applied", commit, pushError: null, unpushed: (a.unpushed || 0) + 1 });
+    octopus.toast("Changes committed in the worktree", "success");
+  }
+  return true;
+}
+
 // The agent's findings, as threads pinned to their lines when the lines are in the diff.
 function addFindings(store, files, b) {
   store.threads = store.threads.filter((t) => t.source !== "agent");
@@ -2389,7 +2600,40 @@ function addFindings(store, files, b) {
   });
 }
 
-async function startAgentReview() {
+// Before a review: what the user wants Claude to know (kept for the next review of this merge request).
+function openReviewDialog() {
+  if (!S.mr?.detail || $("#review-dialog")) return;
+  if (!mrOctoProject()) return octopus.toast("Link this GitLab project to an Octopus project first: pick it in the Project tab", "error");
+  const store = S.store;
+  const a = store.agent;
+  const warns = [
+    a?.expect ? "Claude is still working: starting a review stops it." : "",
+    a?.unpushed ? "The worktree has commits that aren't pushed: a new review leaves them out." : "",
+    store.threads.some((t) => t.source === "agent") ? "The comments of the last review are replaced." : "",
+  ].filter(Boolean);
+  const dlg = document.createElement("dialog");
+  dlg.id = "review-dialog";
+  dlg.innerHTML = `
+    <div class="rd-h">${I.spark}<b>Claude review</b><span class="faint mono">!${S.mr.iid}</span><span class="spacer"></span><button class="icon-btn" data-rd="cancel" title="Cancel (Esc)">${I.close}</button></div>
+    <label for="rd-text">Extra information for Claude <span class="faint">(optional)</span></label>
+    <textarea id="rd-text" rows="7" placeholder="Context, what to focus on, what to ignore…">${esc(store.reviewExtra || "")}</textarea>
+    ${warns.map((w) => `<div class="ac-warn">${I.warn}<span>${w}</span></div>`).join("")}
+    <div class="actions"><span class="hint">⌘↵ to start</span><span class="spacer"></span><button class="small" data-rd="cancel">Cancel</button><button class="small primary" data-rd="start">${I.spark} Start review</button></div>`;
+  document.body.append(dlg);
+  const ta = $("#rd-text", dlg);
+  const close = () => { dlg.close(); dlg.remove(); };
+  const start = () => { store.reviewExtra = ta.value.trim(); close(); startAgentReview(store.reviewExtra); };
+  $$("[data-rd=cancel]", dlg).forEach((b) => (b.onclick = close));
+  $("[data-rd=start]", dlg).onclick = start;
+  // The page's own shortcuts stay out of the dialog.
+  dlg.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); } };
+  dlg.onclose = () => dlg.remove(); // Esc
+  dlg.showModal();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
+async function startAgentReview(extra = "") {
   const mr = S.mr;
   if (!mr?.detail) return;
   const d = mr.detail;
@@ -2412,6 +2656,7 @@ async function startAgentReview() {
     }),
   ].slice(0, 60).join("\n");
   store.threads = store.threads.filter((t) => t.source !== "agent");
+  if (store.chat?.length && store.chat.at(-1).role !== "sep") store.chat.push({ role: "sep", text: "New review", at: Date.now() });
   const a = (store.agent = { status: "reviewing", expect: "review", startedAt: Date.now(), projectId, worktree, cursor: 0, buf: "", activity: "Opening a Claude Code session in the project…" });
   S.sideTab = "claude";
   S.claudeFilter = "all";
@@ -2421,7 +2666,7 @@ async function startAgentReview() {
   agentChanged(key);
   renderLeft();
   try {
-    a.termId = await octopus.claude.open(reviewPrompt({ mr: d, glPath, worktree, profile, settings: S.settings, existing }), { projectId, title: `Review !${d.iid}`, background: true });
+    a.termId = await octopus.claude.open(reviewPrompt({ mr: d, glPath, worktree, profile, settings: S.settings, existing, extra }), { projectId, title: `Review !${d.iid}`, background: true });
   } catch (e) {
     Object.assign(a, { status: "error", expect: null, error: e.message });
   }
@@ -2435,7 +2680,7 @@ async function sendToAgent(key, status, expect, text, activity) {
   const a = liveStores.get(key)?.agent;
   if (!a?.termId) return false;
   const prev = a.status;
-  Object.assign(a, { status, expect, buf: "", sawWorking: false, stalled: false, activity, stepAt: Date.now() });
+  Object.assign(a, { status, expect, buf: "", lastText: "", sawWorking: false, stalled: false, activity, stepAt: Date.now() });
   await persistStore(key);
   agentChanged(key);
   try {
@@ -2451,36 +2696,90 @@ async function sendToAgent(key, status, expect, text, activity) {
   return true;
 }
 
+async function sendChat() {
+  const mr = S.mr, store = S.store, dk = draftKey();
+  const key = storeKey(mr.pid, mr.iid);
+  const text = (S.drafts[dk] || "").trim();
+  if (!text || store.agent?.expect) return;
+  const live = agentLive(store.agent);
+  if (!live && !mrOctoProject()) return octopus.toast("Link this GitLab project to an Octopus project first: pick it in the Project tab", "error");
+  const id = uid();
+  const message = { role: "me", text, at: Date.now() };
+  (store.chat ||= []).push(message);
+  S.drafts[dk] = "";
+  S.chatOpen = true;
+  S.chatStick = true;
+  if (!live) return openChatSession(key, mr, store, id, text);
+  if (await sendToAgent(key, store.agent.status, `chat:${id}`, chatPrompt({ id, text, settings: S.settings, items: openComments(mr, store) }), "Thinking…")) return;
+  store.chat = store.chat.filter((m) => m !== message);
+  S.drafts[dk] ||= text;
+  await persistStore(key);
+  agentChanged(key);
+}
+
+// No session to write to: the one that ended is resumed, with what it knew; otherwise a new one, without a review.
+async function openChatSession(key, mr, store, id, text) {
+  const d = mr.detail;
+  const old = store.agent;
+  const resume = old?.status === "lost" ? old.conversation : null;
+  const projectId = (resume && old.projectId) || mrOctoProject();
+  const glPath = d.references?.full?.split("!")[0] || String(mr.pid);
+  const worktree = old?.worktree || worktreeDir(glPath, d.iid);
+  const reviewed = old && !old.chatOnly && (old.summary || store.threads.some((t) => t.source === "agent"));
+  if (old?.termId) octopus.terminals.close(old.termId).catch(() => {});
+  const a = (store.agent = {
+    ...old, status: old?.unpushed ? "applied" : "ready", chatOnly: !reviewed, expect: `chat:${id}`, termId: null, error: null,
+    projectId, worktree, cursor: 0, buf: "", lastText: "", sawWorking: false, stalled: false,
+    startedAt: old?.startedAt || Date.now(), stepAt: Date.now(), activity: "Opening a Claude Code session in the project…",
+  });
+  await persistStore(key);
+  agentChanged(key);
+  try {
+    const profile = resume ? "" : (await loadProfile()).text || "";
+    const prompt = chatStartPrompt({ mr: d, glPath, worktree, profile, resumed: !!resume, id, text, settings: S.settings, items: openComments(mr, store) });
+    a.termId = await octopus.claude.open(prompt, { projectId, title: `Review !${d.iid}`, background: true, ...(resume ? { resume } : {}) });
+  } catch (e) {
+    store.chat.push({ role: "error", text: e.message, at: Date.now() });
+    Object.assign(a, { status: "error", expect: null, error: e.message });
+  }
+  await persistStore(key);
+  agentChanged(key);
+  if (a.expect) ensurePoll(key);
+}
+
 async function discussFinding(t, text) {
   const key = storeKey(S.mr.pid, S.mr.iid);
   const a = S.store.agent;
   t.messages.push({ role: "me", text, at: Date.now() });
-  if (!a?.termId || a.status !== "ready") {
+  if (!agentLive(a)) {
     // No live session: an answer from the diff alone.
     await saveStore();
     return askClaude(t, text, "ask");
   }
-  if (a.expect) { t.messages.pop(); return octopus.toast("Claude is still answering another comment", "error"); }
+  if (a.expect) { t.messages.pop(); return octopus.toast("Claude is still working on another message", "error"); }
   t.pending = true;
-  const ok = await sendToAgent(key, "ready", `reply:${t.id}`, discussPrompt(t, text), "Answering…");
+  const ok = await sendToAgent(key, a.status, `reply:${t.id}`, discussPrompt(t, text), "Answering…");
   if (!ok) { t.pending = false; afterThreadsChanged(); }
 }
 
 async function applyAgent() {
   const key = storeKey(S.mr.pid, S.mr.iid);
-  const found = S.store.threads.filter((t) => t.source === "agent");
-  const kept = found.filter((t) => t.decision === "keep" && !t.done);
-  const discarded = found.filter((t) => t.decision !== "keep" || t.done).map((t) => t.fid);
-  const mine = S.includeMine ? fixableThreads() : [];
+  if (S.store.agent?.expect) return;
+  const todo = toApply();
+  const kept = todo.kept;
+  const mine = S.includeMine ? todo.mine : [];
+  const applied = S.store.agent.applied?.kept || [];
+  const discarded = S.store.threads.filter((t) => t.source === "agent" && !applied.includes(t.id) && (t.decision !== "keep" || t.done)).map((t) => t.fid);
   if (!kept.length && !mine.length) return;
-  S.store.agent.applied = { kept: kept.map((t) => t.id), mine: mine.map((t) => t.id) };
+  S.store.agent.applying = { kept: kept.map((t) => t.id), mine: mine.map((t) => t.id) };
   await sendToAgent(key, "applying", "apply", applyPrompt({ mr: S.mr.detail, kept, discarded, mine, settings: S.settings }), "Sending the changes to apply…");
 }
 
 async function agentAct(act) {
   const key = storeKey(S.mr.pid, S.mr.iid);
   const a = S.store.agent;
-  if (act === "start") return startAgentReview();
+  if (act === "start") return openReviewDialog();
+  if (act === "local") return showLocal();
   if (act === "settings") { S.settingsSection = "agent"; return showSettings(); }
   if (act === "show") return a?.termId && octopus.terminals.reveal(a.termId).catch((e) => octopus.toast(e.message, "error"));
   if (act === "stop") {
@@ -2490,6 +2789,7 @@ async function agentAct(act) {
     await persistStore(key);
     return agentChanged(key);
   }
+  if ((act === "push" || act === "cleanup") && a?.expect) return octopus.toast("Claude is still working on another message", "error");
   if (act === "push") return sendToAgent(key, "pushing", "push", pushPrompt(S.mr.detail), "Pushing…");
   if (act === "cleanup") return sendToAgent(key, "cleaning", "cleanup", cleanupPrompt(a.worktree), "Removing the worktree…");
 }
@@ -2735,8 +3035,8 @@ const DOCS_PROFILE = "code-review/reviewer-agent.md"; // in a project's document
 const AGENT_HOST = "http://127.0.0.1:39217"; // as in manifest.json (permissions.http and the helper's command)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function agentApi(path, { method = "GET", body } = {}) {
-  const go = () => octopus.http.fetch(`${AGENT_HOST}${path}`, { method, ...(body ? { body } : {}), timeoutMs: 8000 });
+async function agentApi(path, { method = "GET", body, timeoutMs = 8000 } = {}) {
+  const go = () => octopus.http.fetch(`${AGENT_HOST}${path}`, { method, ...(body ? { body } : {}), timeoutMs });
   let res = null;
   try { res = await go(); } catch {
     // Not running: start it (the first time Octopus asks the user to allow it), then wait for it to listen.
@@ -2750,8 +3050,18 @@ async function agentApi(path, { method = "GET", body } = {}) {
   if (path === "/agent" && method === "GET" && j?.app !== "code-review") {
     throw new Error(`Another program answers on ${AGENT_HOST.replace("http://", "")}, not the profile helper. Change the port in manifest.json and app.js.`);
   }
-  if (!res.ok) throw new Error(j?.error || `Profile helper: HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(j?.error || `Profile helper: HTTP ${res.status}`), { status: res.status });
   return j;
+}
+
+// The same, when the helper still running may be the one of an older version, which doesn't know this path.
+async function helperApi(path, options) {
+  try { return await agentApi(path, options); } catch (e) {
+    if (e.status !== 404) throw e;
+    await octopus.helpers.stop("agent");
+    await sleep(500);
+    return agentApi(path, options);
+  }
 }
 
 // The profile as it is now; the extension's default when the helper isn't there.
